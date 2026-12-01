@@ -436,6 +436,14 @@ static inline void kgsl_process_sub_stats(struct kgsl_process_private *priv,
 	atomic_long_sub(size, &priv->stats[type].cur);
 }
 
+static void mem_entry_free_rcu(struct rcu_head *rcu)
+{
+	struct kgsl_mem_entry *entry =
+		container_of(rcu, struct kgsl_mem_entry, rcu);
+
+	kmem_cache_free(kgsl_mem_entry_cache, entry);
+}
+
 static void mem_entry_destroy(struct kgsl_mem_entry *entry)
 {
 	unsigned int memtype;
@@ -457,7 +465,8 @@ static void mem_entry_destroy(struct kgsl_mem_entry *entry)
 #if IS_ENABLED(CONFIG_QCOM_KGSL_ENTRY_METADATA)
 	kfree(entry->metadata);
 #endif
-	kmem_cache_free(kgsl_mem_entry_cache, entry);
+	/* mem_idr readers may still hold a pointer under rcu_read_lock() */
+	call_rcu(&entry->rcu, mem_entry_free_rcu);
 }
 
 /* Lockless list used to avoid racing destruction of memory entries. */
@@ -5001,6 +5010,9 @@ void kgsl_core_exit(void)
 	memset(&memfree, 0, sizeof(memfree));
 #endif
 
+	if (kgsl_driver.mem_workqueue)
+		flush_workqueue(kgsl_driver.mem_workqueue);
+	rcu_barrier();
 	kmem_cache_destroy(kgsl_mem_entry_cache);
 
 	unregister_chrdev_region(kgsl_driver.major,
