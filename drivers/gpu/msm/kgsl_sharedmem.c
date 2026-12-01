@@ -255,13 +255,9 @@ static void gpumem_account(struct kgsl_process_private *priv, int type,
 		int entry_mapcount;
 		int ret;
 
-		/* Relinquish the RCU read lock if this thread needs resched. */
-		if (need_resched())
-			cond_resched_rcu();
-
 		if (atomic_read(&entry->pending_free) ||
 				kgsl_memdesc_usermem_type(m) != type)
-			continue;
+			goto next;
 
 		entry_mapcount = atomic_read(&entry->map_count);
 
@@ -269,7 +265,10 @@ static void gpumem_account(struct kgsl_process_private *priv, int type,
 		 * If this entry is shmem-backed then we need to handle the
 		 * mapped size for it in a special way.
 		 */
-		if (m->priv & KGSL_MEMDESC_USE_SHMEM) {
+		if (READ_ONCE(m->priv) & KGSL_MEMDESC_USE_SHMEM) {
+			if (!kgsl_mem_entry_get(entry))
+				goto next;
+
 			if (entry_mapcount > 0) {
 				entry_mapped = __get_shmem_mapsize(m);
 				gpumem_system_mapped += entry_mapped;
@@ -278,7 +277,9 @@ static void gpumem_account(struct kgsl_process_private *priv, int type,
 			gpumem_system_unmapped += kgsl_memdesc_get_physsize(m) -
 					entry_mapped;
 			gpumem_system_mapped += kgsl_memdesc_get_swapsize(m);
-			continue;
+
+			kgsl_mem_entry_put_deferred(entry);
+			goto next;
 		}
 
 		entry_mapped = atomic_long_read(&m->mapsize);
@@ -292,12 +293,12 @@ static void gpumem_account(struct kgsl_process_private *priv, int type,
 		if (entry_mapcount <= 1) {
 			gpumem_dedicated_unmapped += entry_unmapped;
 			gpumem_dedicated_mapped += entry_mapped;
-			continue;
+			goto next;
 		}
 
 		/* No such luck. Try and grab a reference to the entry. */
 		if (kgsl_mem_entry_get(entry) == 0)
-			continue;
+			goto next;
 
 		/* Exit the RCU read lock since the code below can sleep. */
 		rcu_read_unlock();
@@ -313,7 +314,7 @@ static void gpumem_account(struct kgsl_process_private *priv, int type,
 
 			kgsl_mem_entry_put_deferred(entry);
 			rcu_read_lock();
-			continue;
+			goto next;
 		}
 
 		list_for_each_entry_safe(page, tmp, &page_list, lru) {
@@ -340,6 +341,10 @@ static void gpumem_account(struct kgsl_process_private *priv, int type,
 
 		kgsl_mem_entry_put_deferred(entry);
 		rcu_read_lock();
+next:
+		/* Relinquish the RCU read lock if this thread needs resched. */
+		if (need_resched())
+			cond_resched_rcu();
 	}
 	rcu_read_unlock();
 

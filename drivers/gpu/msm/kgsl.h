@@ -277,6 +277,7 @@ struct kgsl_global_memdesc {
  *  hold a single reference count, but the kernel may hold more.
  * @memdesc: description of the memory
  * @destroy_node: Lockless list node for deferred destruction of this entry.
+ * @rcu: RCU head used to free the entry after mem_entry_destroy().
  * @priv_data: type-specific data, such as the dma-buf attachment pointer.
  * @priv: back pointer to the process that owns this memory
  * @metadata: String containing user specified metadata for the entry
@@ -289,7 +290,11 @@ struct kgsl_global_memdesc {
 struct kgsl_mem_entry {
 	struct kref refcount;
 	struct kgsl_memdesc memdesc;
-	struct llist_node destroy_node;
+	/* @destroy_node is unused once popped from destroy_list */
+	union {
+		struct llist_node destroy_node;
+		struct rcu_head rcu;
+	};
 	void *priv_data;
 	struct kgsl_process_private *priv;
 #if IS_ENABLED(CONFIG_QCOM_KGSL_ENTRY_METADATA)
