@@ -1,0 +1,64 @@
+/*
+ * Copyright (c) Qualcomm Technologies, Inc. and/or its subsidiaries.
+ * SPDX-License-Identifier: BSD-3-Clause
+ */
+
+&tlmm {
+	tsf_gpio_on: tsf_gpio_on {
+		mux {
+			pins = "gpio78";
+			function = "gpio";
+		};
+		config {
+			pins = "gpio78";
+			drive-strength = <10>;
+			bias-pull-up;
+			output-high;
+		};
+	};
+
+	tsf_gpio_off: tsf_gpio_off {
+		mux {
+			pins = "gpio78";
+			function = "gpio";
+		};
+		config {
+			pins = "gpio78";
+			drive-strength = <2>;
+			bias-disable;
+			output-low;
+		};
+	};
+};
+
+&soc {
+	qcn_sdio: qcom,qcn-sdio {
+		compatible = "qcom,qcn-sdio";
+		wlan-sdio-wake-gpio = <&tlmm 86 0>;
+	};
+
+	sdio_bridge_tty: qcom,sdio-bridge@0 {
+		compatible = "qcom,sdio-bridge";
+		qcom,client-id = <1>;
+		qcom,client-mode = <0>;
+		qcom,client-name = "SDIO_AL_CLIENT_TTY";
+		qcom,ch-name = "SDIO_AL_TTY_CH0";
+	};
+	cnss_sdio: qcom,cnss-sdio {
+		compatible = "qcom,cnss-sdio";
+		reg = <0x0B2510F4 0xc>;
+		reg-names = "tsf_irq_ts";
+		qcom,tsf-gpio = <&tlmm 78 0>;
+		qcom,wlan_gpio_channel = "wlan_gpio_chnl";
+		qcom,wlan;
+
+		cnss_cdev_apss: qcom,cnss_cdev1 {
+			#cooling-cells = <2>;
+		};
+	};
+
+};
+
+&sdhc_3 {
+	sdhc-msm-sdio = <&cnss_sdio>;
+};

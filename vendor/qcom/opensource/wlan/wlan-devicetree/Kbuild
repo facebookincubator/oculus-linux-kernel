@@ -1,0 +1,65 @@
+ifeq ($(CONFIG_ARCH_SUN),y)
+dtbo-y += sun-kiwi-cnss.dtbo
+dtbo-y += sun-kiwi-cnss-v8.dtbo
+dtbo-y += sun-peach-cnss.dtbo
+dtbo-y += sun-peach-cnss-v8.dtbo
+dtbo-y += sunp-hdk-peach-cnss-v8.dtbo
+endif
+
+ifeq ($(CONFIG_ARCH_PINEAPPLE),y)
+dtbo-y += pineapple-kiwi-cnss.dtbo
+dtbo-y += pineapplep-hdk-kiwi-cnss.dtbo
+endif
+
+ifeq ($(CONFIG_ARCH_X1E80100),y)
+dtbo-y += x1e80100-kiwi-cnss.dtbo
+endif
+
+ifeq ($(CONFIG_ARCH_RAVELIN),y)
+dtbo-y += ravelin-idp-adrastea.dtbo
+dtbo-y += ravelin-qrd-adrastea.dtbo
+dtbo-y += ravelin-atp-adrastea.dtbo
+endif
+
+ifeq ($(CONFIG_ARCH_PARROT),y)
+dtbo-y += parrot-idp-wcn3990.dtbo
+dtbo-y += parrot-idp-wcn6750.dtbo
+dtbo-y += parrot-qrd-wcn3990.dtbo
+dtbo-y += parrot-qrd-wcn6750.dtbo
+dtbo-y += parrot-atp-wcn3990.dtbo
+dtbo-y += parrot-rumi-wcn3990.dtbo
+dtbo-y += parrot-idp-wcn6755.dtbo
+dtbo-y += parrot-qrd-wcn6755.dtbo
+endif
+
+ifeq ($(CONFIG_ARCH_VOLCANO),y)
+dtbo-y += volcano-qca6750.dtbo
+dtbo-y += volcano6i-peach-cnss.dtbo
+endif
+
+ifeq ($(CONFIG_ARCH_TUNA),y)
+dtbo-y += tuna-rcm-wcn7750.dtbo
+dtbo-y += tuna-cdp-wcn7750.dtbo
+dtbo-y += tuna-mtp-wcn7750.dtbo
+dtbo-y += tuna-mtp-qmp1000-wcn7750.dtbo
+dtbo-y += tuna-qrd-wcn7750.dtbo
+dtbo-y += tuna-mtp-kiwi.dtbo
+dtbo-y += tuna-rcm-kiwi.dtbo
+dtbo-y += tuna-atp-kiwi.dtbo
+endif
+
+ifeq ($(CONFIG_ARCH_KERA),y)
+dtbo-y += kera-atp-qca6750.dtbo
+dtbo-y += kera-cdp-qca6750.dtbo
+dtbo-y += kera-mtp-qca6750.dtbo
+dtbo-y += kera-rcm-qca6750.dtbo
+dtbo-y += kera-mtp-wcn7750.dtbo
+dtbo-y += kera-qrd-wcn7750.dtbo
+dtbo-y += kera-rcm-wcn7750.dtbo
+endif
+
+dtbo-y += vienna-cnss.dtbo
+
+always-y	:= $(dtb-y) $(dtbo-y)
+subdir-y	:= $(dts-dirs)
+clean-files	:= *.dtb *.dtbo
