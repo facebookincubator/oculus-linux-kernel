@@ -1,0 +1,16 @@
+# The purpose of this file is to have a quick integration test for various
+# test frameworks that integrate LTP testsuite.
+
+access01 access01
+chdir01 chdir01
+fork01 fork01
+time01 time01
+wait02 wait02
+write01 write01
+symlink01 symlink01
+stat04 stat04
+splice02 splice02 -s 20
+df01_sh df01.sh
+shell_test01 echo "SUCCESS" | shell_pipe01.sh
+ping602 ping02.sh -6
+macsec02 macsec02.sh
