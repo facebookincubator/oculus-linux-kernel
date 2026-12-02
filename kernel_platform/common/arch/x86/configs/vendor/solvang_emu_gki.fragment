@@ -1,0 +1,139 @@
+# Existing configs (keep these)
+CONFIG_RPMSG_CTRL=m
+CONFIG_EXTCON_USB_GPIO=m
+CONFIG_BATTERY_BQ27XXX=m
+CONFIG_BATTERY_BQ27XXX_I2C=m
+
+# ============================================
+# Required Ramdisk Modules for Cuttlefish EMU
+# ============================================
+
+# Network failover (failover.ko, net_failover.ko)
+CONFIG_FAILOVER=m
+CONFIG_NET_FAILOVER=m
+
+# Virtio PMEM for nd_virtio.ko
+CONFIG_VIRTIO_PMEM=m
+
+# Virtio DMA buffer (virtio_dma_buf.ko)
+CONFIG_VIRTIO_DMA_SHARED_BUFFER=m
+
+# Virtio GPU (virtio-gpu.ko)
+CONFIG_DRM_VIRTIO_GPU=m
+
+# Virtio input (virtio_input.ko)
+CONFIG_VIRTIO_INPUT=m
+
+# Virtio networking (virtio_net.ko)
+CONFIG_VIRTIO_NET=m
+
+# Virtio RNG (virtio-rng.ko)
+CONFIG_HW_RANDOM_VIRTIO=m
+
+# ============================================
+# WiFi Modules
+# ============================================
+
+# Wireless core (cfg80211.ko, mac80211.ko)
+CONFIG_CFG80211=m
+CONFIG_MAC80211=m
+
+# RF kill switch (rfkill.ko)
+CONFIG_RFKILL=m
+
+# ARC4 cipher for wireless (libarc4.ko)
+CONFIG_CRYPTO_LIB_ARC4=m
+
+# WiFi simulation (mac80211_hwsim.ko)
+CONFIG_MAC80211_HWSIM=m
+
+# Virtual WiFi (virt_wifi.ko) - optional but commonly used
+CONFIG_VIRT_WIFI=m
+
+# ============================================
+# Goldfish Emulator Drivers
+# ============================================
+CONFIG_GOLDFISH=y
+CONFIG_GOLDFISH_PIPE=m
+CONFIG_BATTERY_GOLDFISH=m
+
+# ============================================
+# USB Virtualization
+# ============================================
+CONFIG_USB_DUMMY_HCD=m
+CONFIG_USBIP_CORE=m
+CONFIG_USBIP_VHCI_HCD=m
+
+# ============================================
+# Bluetooth Virtualization
+# ============================================
+CONFIG_BT_HCIVHCI=m
+
+# ============================================
+# Audio Virtualization
+# ============================================
+CONFIG_SND_DRIVERS=y
+CONFIG_SND_ALOOP=m
+CONFIG_SND_VIRTIO=m
+
+# ============================================
+# Display Virtualization
+# ============================================
+CONFIG_DRM_VKMS=m
+
+# ============================================
+# CEC (Consumer Electronics Control)
+# ============================================
+CONFIG_USB_PULSE8_CEC=m
+
+# ============================================
+# DMA-BUF System Heap
+# ============================================
+CONFIG_DMABUF_HEAPS_SYSTEM=m
+
+# ============================================
+# MT76 WiFi Drivers (USB WiFi dongles)
+# ============================================
+CONFIG_WLAN_VENDOR_MEDIATEK=y
+CONFIG_MT76_CORE=m
+CONFIG_MT76_USB=m
+CONFIG_MT76x02_LIB=m
+CONFIG_MT76x02_USB=m
+CONFIG_MT76x0_COMMON=m
+CONFIG_MT76x0U=m
+CONFIG_MT76x2_COMMON=m
+CONFIG_MT76x2U=m
+
+# ============================================
+# CAN Bus
+# ============================================
+CONFIG_CAN_GS_USB=m
+
+# ============================================
+# SPI Device Support
+# ============================================
+# Required for spidev.ko - enables userspace SPI device access
+CONFIG_SPI_SPIDEV=m
+
+# ============================================
+# Testing/Development
+# ============================================
+CONFIG_RTC_DRV_TEST=m
+
+# ============================================
+# Additional CONFIGs for virtual-device compatibility
+# ============================================
+
+# CPU frequency dummy driver (dummy-cpufreq.ko)
+CONFIG_CPUFREQ_DUMMY=m
+
+# Memory initialization test module (test_meminit.ko)
+CONFIG_TEST_MEMINIT=m
+
+# Bluetooth USB HCI driver (btusb.ko, btintel.ko, btrtl.ko)
+CONFIG_BT_HCIBTUSB=m
+
+# V4L2 test support for vivid.ko and v4l2-tpg.ko
+CONFIG_MEDIA_TEST_SUPPORT=y
+CONFIG_V4L_TEST_DRIVERS=y
+CONFIG_VIDEO_VIVID=m
