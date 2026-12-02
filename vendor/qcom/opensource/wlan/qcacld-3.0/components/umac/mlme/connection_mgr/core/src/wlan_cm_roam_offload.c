@@ -1075,6 +1075,16 @@ cm_roam_scan_offload_rssi_thresh(struct wlan_objmgr_psoc *psoc, uint8_t vdev_id,
 
 	params->hi_rssi_scan_rssi_ub =
 		rso_cfg->cfg_param.hi_rssi_scan_rssi_ub;
+	params->hbr_periodic_scan_enable =
+		rso_cfg->cfg_param.hbr_periodic_scan_enable;
+	params->hbr_periodic_rssi_delta =
+		rso_cfg->cfg_param.hbr_periodic_rssi_delta;
+	params->hbr_periodic_2g_scan_interval =
+		rso_cfg->cfg_param.hbr_periodic_2g_scan_interval;
+	params->hbr_periodic_5g_scan_interval =
+		rso_cfg->cfg_param.hbr_periodic_5g_scan_interval;
+	params->hbr_periodic_first_scan_interval =
+		rso_cfg->cfg_param.hbr_periodic_first_scan_interval;
 	params->raise_rssi_thresh_5g = lfr_cfg->rssi_boost_threshold_5g;
 	params->dense_rssi_thresh_offset = lfr_cfg->roam_dense_rssi_thre_offset;
 	params->dense_min_aps_cnt = lfr_cfg->roam_dense_min_aps;
@@ -5803,9 +5813,8 @@ cm_send_roam_invoke_req(struct cnx_mgr *cm_ctx, struct cm_req *req)
 					roam_invoke_req);
 
 	if (QDF_IS_STATUS_ERROR(status)) {
-		mlme_err(CM_PREFIX_FMT "No Candidate found",
+		mlme_err(CM_PREFIX_FMT "No Candidate found, send roam invoke req, fw will perform scan",
 			 CM_PREFIX_REF(vdev_id, cm_id));
-		goto roam_err;
 	}
 
 	if (wlan_cm_get_ese_assoc(pdev, vdev_id)) {

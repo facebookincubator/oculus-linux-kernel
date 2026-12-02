@@ -86,8 +86,13 @@ static int set_dump_mode(enum qcom_download_mode mode)
 	} else
 		dump_mode = mode;
 
-	if (dump_mode != mode)
-		pr_err("Requested dload mode is not set\n");
+	if (dump_mode != mode) {
+		/* TZ clamps the cookie on a fused part; surface the refusal. */
+		pr_err("Requested dload mode 0x%x not set, active mode is 0x%x\n",
+		       mode, dump_mode);
+		if (!ret)
+			ret = -EPERM;
+	}
 
 	ipc_log_set_download_mode(ipc_log_needed());
 	return ret;
@@ -223,6 +228,9 @@ static ssize_t dload_mode_show(struct kobject *kobj,
 	const char *mode;
 
 	switch ((unsigned int)dump_mode) {
+	case QCOM_DOWNLOAD_NODUMP:
+		mode = "nodump";
+		break;
 	case QCOM_DOWNLOAD_FULLDUMP:
 		mode = "full";
 		break;

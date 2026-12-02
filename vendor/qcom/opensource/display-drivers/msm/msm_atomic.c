@@ -23,6 +23,7 @@
 #include "msm_drv.h"
 #include "msm_gem.h"
 #include "msm_kms.h"
+#include "sde/sde_disp_pwr_sync.h"
 #include "sde_trace.h"
 #include <drm/drm_atomic_uapi.h>
 #if (LINUX_VERSION_CODE >= KERNEL_VERSION(5, 19, 0))
@@ -37,6 +38,8 @@ struct msm_commit {
 	uint32_t crtc_mask;
 	uint32_t plane_mask;
 	bool nonblock;
+	bool power_gate_held;
+	u64 power_gate_token;
 	struct kthread_work commit_work;
 };
 
@@ -680,6 +683,9 @@ static void complete_commit(struct msm_commit *c)
 
 	kms->funcs->complete_commit(kms, state);
 
+	if (c->power_gate_held)
+		sde_disp_pwr_sync_end(priv->disp_pwr_sync, c->power_gate_token);
+
 	drm_atomic_state_put(state);
 
 	commit_destroy(c);
@@ -891,6 +897,20 @@ int msm_atomic_commit(struct drm_device *dev,
 	if (ret)
 		goto err_free;
 
+	if (priv->disp_pwr_sync) {
+		if (!priv->kms || !priv->kms->funcs || !priv->kms->funcs->is_power_transition) {
+			ret = -EOPNOTSUPP;
+			goto err_pending;
+		}
+
+		if (priv->kms->funcs->is_power_transition(priv->kms, state)) {
+			ret = sde_disp_pwr_sync_begin(priv->disp_pwr_sync, &c->power_gate_token);
+			if (ret)
+				goto err_pending;
+			c->power_gate_held = c->power_gate_token != 0;
+		}
+	}
+
 	WARN_ON(drm_atomic_helper_swap_state(state, false) < 0);
 
 	/*
@@ -925,10 +945,17 @@ int msm_atomic_commit(struct drm_device *dev,
 	SDE_ATRACE_END("atomic_commit");
 
 	return 0;
+err_pending:
+	if (c->power_gate_held)
+		sde_disp_pwr_sync_end(priv->disp_pwr_sync, c->power_gate_token);
+	commit_destroy(c);
+	if (!nonblock)
+		kfree(c);
+	goto error;
 err_free:
 	kfree(c);
 error:
-	drm_atomic_helper_cleanup_planes(dev, state);
+	drm_atomic_helper_unprepare_planes(dev, state);
 	SDE_ATRACE_END("atomic_commit");
 	return ret;
 }

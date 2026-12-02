@@ -583,6 +583,11 @@ static const struct dma_heap_ops system_heap_ops = {
 	.get_pool_size = get_pool_size_bytes,
 };
 
+/* The alias shares the pools, so only the canonical heap reports their size. */
+static const struct dma_heap_ops system_heap_alias_ops = {
+	.allocate = system_heap_allocate,
+};
+
 void qcom_system_heap_create(const char *name, const char *system_alias, bool uncached)
 {
 	struct dma_heap_export_info exp_info;
@@ -630,6 +635,7 @@ void qcom_system_heap_create(const char *name, const char *system_alias, bool un
 
 	if (system_alias != NULL) {
 		exp_info.name = system_alias;
+		exp_info.ops = &system_heap_alias_ops;
 
 		heap = dma_heap_add(&exp_info);
 		if (IS_ERR(heap)) {

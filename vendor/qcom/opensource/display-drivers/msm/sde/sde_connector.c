@@ -1460,6 +1460,14 @@ static void _sde_connector_arm_activation(struct sde_connector *c_conn)
 		mutex_unlock(&c_conn->lock);
 	} else {
 		mutex_lock(&c_conn->lock);
+		if (c_conn->start_verification & SDE_TELEMETRY_VERIFICATION_ENABLE_S1) {
+			/* check is request_on_ns valid */
+			int64_t latency = c_conn->telemetry_packet.start_ns - c_conn->telemetry_packet.request_on_ns;
+			if (latency > SDE_TELEMETRY_VERIFICATION_TX_TIMEOUT_MS*1000000) {
+				c_conn->telemetry_packet.request_on_ns = 0;
+				c_conn->start_verification = SDE_TELEMETRY_VERIFICATION_DISABLE;
+			}
+		}
 		c_conn->start_verification |= SDE_TELEMETRY_VERIFICATION_ENABLE_S2;
 		activation_done = (c_conn->start_verification == SDE_TELEMETRY_VERIFICATION_ENABLED);
 		mutex_unlock(&c_conn->lock);
@@ -2091,6 +2099,7 @@ void sde_connector_helper_bridge_disable(struct drm_connector *connector)
 	struct sde_connector *c_conn = NULL;
 	struct dsi_display *display;
 	bool poms_pending = false;
+	enum bl_update_flag bl_update = BL_UPDATE_NONE;
 	struct sde_kms *sde_kms;
 
 	sde_kms = sde_connector_get_kms(connector);
@@ -2105,6 +2114,7 @@ void sde_connector_helper_bridge_disable(struct drm_connector *connector)
 		if (!display)
 			return;
 		poms_pending = display->poms_pending;
+		bl_update = display->panel->bl_config.bl_update;
 	}
 
 	if (!poms_pending) {
@@ -2118,7 +2128,8 @@ void sde_connector_helper_bridge_disable(struct drm_connector *connector)
 	/* Disable ESD thread */
 	sde_connector_schedule_status_work(connector, false);
 
-	if (!sde_in_trusted_vm(sde_kms) && c_conn->bl_device && !poms_pending) {
+	if (!sde_in_trusted_vm(sde_kms) && c_conn->bl_device && !poms_pending &&
+			bl_update != BL_UPDATE_NO_UPDATE_ON_DISPLAY_STATE_CHANGE) {
 		c_conn->bl_device->props.power = FB_BLANK_POWERDOWN;
 		c_conn->bl_device->props.state |= BL_CORE_FBBLANK;
 		backlight_update_status(c_conn->bl_device);
@@ -2165,7 +2176,9 @@ void sde_connector_helper_bridge_enable(struct drm_connector *connector)
 				MSM_ENC_TX_COMPLETE);
 	c_conn->allow_bl_update = true;
 
-	if (!sde_in_trusted_vm(sde_kms) && c_conn->bl_device && !display->poms_pending) {
+	if (!sde_in_trusted_vm(sde_kms) && c_conn->bl_device && !display->poms_pending &&
+			display->panel->bl_config.bl_update !=
+				BL_UPDATE_NO_UPDATE_ON_DISPLAY_STATE_CHANGE) {
 		c_conn->bl_device->props.power = FB_BLANK_UNBLANK;
 		c_conn->bl_device->props.state &= ~BL_CORE_FBBLANK;
 		backlight_update_status(c_conn->bl_device);

@@ -21,6 +21,8 @@
 #endif
 
 #include "qcn_sdio_hwio.h"
+#include <linux/ktime.h>
+#include <linux/timekeeping.h>
 
 
 #define MANUFACTURER_CODE		(0x70)
@@ -29,6 +31,7 @@
 #define QCN_SDIO_TTY_BLK_SZ		(512)
 #define QCN_SDIO_MROM_BLK_SZ		(256)
 #define QCN_SDIO_RW_REQ_MAX		(128)
+#define QCN_SDIO_RW_HISTORY_MAX		(64)
 
 #define QCN_SDIO_DMA0_RX_CNUM		(0x4)
 #define QCN_SDIO_DMA0_TX_CNUM		(0xC)
@@ -37,6 +40,20 @@
 
 #define QCN_SDIO_CRQ_START		(0x1)
 #define QCN_SDIO_CRQ_END		(0x2)
+
+/**
+ * qcn_sdio_get_timestamp() - get a monotonic (ktime) timestamp for logging
+ *
+ * Return: timestamp in microseconds
+ */
+static inline u64 qcn_sdio_get_timestamp(void)
+{
+	struct timespec64 ts;
+
+	ktime_get_ts64(&ts);
+
+	return ((u64)ts.tv_sec * 1000000) + (ts.tv_nsec / 1000);
+}
 
 #define QCN_SDIO_META_VER_0		(0)
 #define QCN_SDIO_META_VER_1		(0)
@@ -216,6 +233,8 @@ struct qcn_sdio_ch_info {
 	struct sdio_al_channel_handle ch_handle;
 	struct list_head ch_list;
 	u32 crq_len;
+	u64 ts_irq_rx;
+	u64 ts_irq_tx;
 };
 
 struct qcn_sdio_rw_info {
@@ -225,12 +244,32 @@ struct qcn_sdio_rw_info {
 	void *buf;
 	size_t len;
 	void *ctxt;
+	u64 ts_irq;
+	u64 ts_queued;
+	u64 ts_dequeued;
+	u64 ts_xfer_done;
+	u64 ts_comp_queued;
+	u64 ts_comp_done;
 };
 
 struct qcn_sdio_rw_comp_info {
 	struct list_head list;
 	struct qcn_sdio_rw_info *rw_req;
 	struct sdio_al_xfer_result result;
+};
+
+struct qcn_sdio_rw_history_entry {
+	bool valid;
+	u32 cid;
+	enum sdio_al_dma_direction dir;
+	size_t len;
+	int xfer_status;
+	u64 ts_irq;
+	u64 ts_queued;
+	u64 ts_dequeued;
+	u64 ts_xfer_done;
+	u64 ts_comp_queued;
+	u64 ts_comp_done;
 };
 
 #endif /* _QCN_SDIO_H_ */

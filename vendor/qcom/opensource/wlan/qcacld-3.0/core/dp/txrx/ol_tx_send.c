@@ -355,7 +355,9 @@ ol_tx_download_done_hl_free(void *txrx_pdev,
 
 	is_frame_freed = ol_tx_download_done_base(pdev, status, msdu, msdu_id);
 
-	ol_txrx_dbg("debug aspen freeing packet after download %d is_frame_freed", is_frame_freed);
+	ol_txrx_dbg_rl("is_frame_freed %d rsrc_cnt %d",
+		       is_frame_freed,
+		       qdf_atomic_read(&pdev->tx_queue.rsrc_cnt));
 	/*
 	 * if frame is freed in ol_tx_download_done_base then return.
 	 */

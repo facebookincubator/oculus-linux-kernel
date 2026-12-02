@@ -8,11 +8,7 @@ CONFIG_BATTERY_BQ27XXX_DT_UPDATES_NVM=y
 # CONFIG_MEMCG_V1 is not set
 # CONFIG_ANDROID_KABI_RESERVE is not set
 CONFIG_ANDROID_NO_OEM_DATA=y
-# graduated kernel thermal mitigation on the skin zone (sys-therm-2).
-# Enable step_wise AND pin the default governor to user_space, so only the skin zone
-# (switched at init by init.meta.mitigations.rc) runs step_wise; without the pin,
-# compiling step_wise flips the Kconfig choice default and ALL zones become step_wise.
-# This must live in the fragment (post_defconfig_fragments -> choice-aware merge_config):
-# the kleaf config dict cannot set a Kconfig 'choice' (verified on-device via /proc/config.gz).
+# graduated kernel thermal mitigation on the skin zone.
+# No consumer: kept in sync with redacted_a_gki.fragment, the fragment actually wired into
+# //common:kernel_aarch64.
 CONFIG_THERMAL_GOV_STEP_WISE=y
-CONFIG_THERMAL_DEFAULT_GOV_USER_SPACE=y

@@ -7,6 +7,7 @@
 
 #include "sde_connector.h"
 #include "hfi_crtc.h"
+#include "hfi_encoder.h"
 #include "hfi_kms.h"
 #include "hfi_msm_drv.h"
 #include "hfi_catalog.h"
@@ -14,6 +15,7 @@
 #include "sde_encoder.h"
 #include "sde_plane.h"
 #include "sde_formats.h"
+#include "sde_disp_pwr_sync.h"
 #include "hfi_utils.h"
 
 #define DWORDS_TO_BYTES(x) (x * 4)
@@ -199,6 +201,7 @@ static int _hfi_kms_process_ssr_start(struct hfi_client_t *hfi_client)
 	struct hfi_connector *hfi_conn;
 	struct sde_kms *sde_kms;
 	struct drm_device *ddev;
+	struct drm_encoder *encoder;
 
 	if (!hfi_client || !hfi_client->priv) {
 		SDE_ERROR("invalid params\n");
@@ -229,6 +232,11 @@ static int _hfi_kms_process_ssr_start(struct hfi_client_t *hfi_client)
 	mp = &phandle->mp;
 
 	atomic_set(&hfi_kms->ssr_in_progress, 1);
+	sde_disp_pwr_sync_dcp_ssr_start(priv->disp_pwr_sync);
+
+	/* the event they are parked on died with the DCP; do not make them wait it out */
+	list_for_each_entry(encoder, &ddev->mode_config.encoder_list, head)
+		hfi_enc_wake_pending_waiters(encoder);
 
 	SDE_DEBUG("process ssr start called\n");
 
@@ -261,6 +269,10 @@ static int _hfi_kms_process_ssr_start(struct hfi_client_t *hfi_client)
 	rc = hfi_adapter_release_all_cmd_bufs(hfi_client);
 	if (rc)
 		SDE_ERROR("[WARNING] Failed to release command buffers\n");
+
+	/* a commit dropped with no waiter is never retired by the event path */
+	list_for_each_entry(encoder, &ddev->mode_config.encoder_list, head)
+		sde_encoder_helper_reset_pending(encoder);
 
 	/* wait for all display off */
 	rc = sde_kms_wait_for_display_off(sde_kms);
@@ -332,6 +344,7 @@ static int _hfi_kms_process_ssr_end(struct hfi_client_t *hfi_client)
 	/* Wake up pollers */
 	sysfs_notify(&hfi_conn->sde_base->sysfs_dev->kobj, NULL, "ssr_in_progress");
 
+	sde_disp_pwr_sync_dcp_ssr_end(priv->disp_pwr_sync);
 	atomic_set(&hfi_kms->ssr_in_progress, 0);
 
 	SDE_DEBUG("ssr end processing completed\n");

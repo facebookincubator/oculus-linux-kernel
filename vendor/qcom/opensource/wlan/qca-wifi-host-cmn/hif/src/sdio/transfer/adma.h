@@ -42,6 +42,11 @@ struct devRegisters {
 	uint32_t dummy;
 };
 
+struct hif_async_ctx {
+	struct bus_request *bus_req;
+	void *ctx;
+};
+
 #include "transfer.h"
 #define DEV_REGISTERS_SIZE           sizeof(struct devRegisters)
 

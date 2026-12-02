@@ -1,0 +1,2 @@
+obj-m		:= thermal_virtual_sensor.o
+thermal_virtual_sensor-y	:= thermal_virtual_sensor_driver.o

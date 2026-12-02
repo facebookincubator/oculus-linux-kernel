@@ -2663,5 +2663,17 @@ QDF_STATUS wma_p2p_self_peer_remove(struct wlan_objmgr_vdev *vdev);
  */
 void wma_send_wlan_mode_req_cmd(uint32_t mode);
 #endif
-#endif
 
+/**
+ * wma_get_traffic_monitoring_enabled() - Get VDEV traffic monitoring
+ * service capability.
+ * @wmi_handle: wmi handler
+ *
+ * The API will return if fw support traffic monitoring feature or not.
+ *
+ * Return: true if support traffic monitoring feature otherwise false.
+ */
+bool
+wma_get_traffic_monitoring_enabled(struct wmi_unified *wmi_handle);
+
+#endif

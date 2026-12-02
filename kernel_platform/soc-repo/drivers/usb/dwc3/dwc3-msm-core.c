@@ -628,6 +628,8 @@ struct dwc3_msm {
 	int pm_qos_latency;
 	struct pm_qos_request pm_qos_req_dma;
 	struct delayed_work perf_vote_work;
+	struct delayed_work extcon_retry_work;
+	int extcon_retries;
 	struct mutex suspend_resume_mutex;
 	struct mutex role_switch_mutex;
 
@@ -5430,12 +5432,16 @@ static int dwc3_msm_extcon_is_valid_source(struct dwc3_msm *mdwc)
 	return 0;
 }
 
+#define DWC3_MSM_EXTCON_RETRY_MS	1000
+#define DWC3_MSM_EXTCON_RETRY_MAX	60
+
 static int dwc3_msm_extcon_register(struct dwc3_msm *mdwc)
 {
 	struct device_node *node = mdwc->dev->of_node;
 	struct extcon_dev *edev;
 	int idx, extcon_cnt, ret = 0;
 	bool check_vbus_state, check_id_state, phandle_found = false;
+	bool not_ready = false;
 	char *eud_str;
 	const char *edev_name;
 
@@ -5452,6 +5458,11 @@ static int dwc3_msm_extcon_register(struct dwc3_msm *mdwc)
 
 	for (idx = 0; idx < extcon_cnt; idx++) {
 		edev = extcon_get_edev_by_phandle(mdwc->dev, idx);
+		if (PTR_ERR(edev) == -EPROBE_DEFER) {
+			not_ready = true;
+			continue;
+		}
+
 		if (IS_ERR(edev) && PTR_ERR(edev) != -ENODEV)
 			return PTR_ERR(edev);
 
@@ -5494,11 +5505,58 @@ static int dwc3_msm_extcon_register(struct dwc3_msm *mdwc)
 	}
 
 	if (!phandle_found) {
+		devm_kfree(mdwc->dev, mdwc->extcon);
+		mdwc->extcon = NULL;
+
+		if (not_ready)
+			return -EAGAIN;
+
 		dev_err(mdwc->dev, "no extcon device found\n");
 		return -ENODEV;
 	}
 
 	return 0;
+}
+
+static void dwc3_msm_extcon_adopt_state(struct dwc3_msm *mdwc)
+{
+	int idx, count;
+
+	count = of_count_phandle_with_args(mdwc->dev->of_node, "extcon", NULL);
+	if (count < 0 || !mdwc->extcon)
+		return;
+
+	for (idx = 0; idx < count; idx++) {
+		struct extcon_dev *edev = mdwc->extcon[idx].edev;
+
+		if (!edev || mdwc->extcon[idx].is_eud)
+			continue;
+
+		if (!extcon_get_state(edev, EXTCON_USB) && mdwc->vbus_active)
+			dwc3_msm_vbus_notifier(&mdwc->extcon[idx].vbus_nb,
+						false, edev);
+	}
+}
+
+static void dwc3_msm_extcon_retry_work(struct work_struct *w)
+{
+	struct dwc3_msm *mdwc = container_of(to_delayed_work(w),
+					struct dwc3_msm, extcon_retry_work);
+
+	if (!dwc3_msm_extcon_register(mdwc)) {
+		dev_info(mdwc->dev, "extcon bound after %d retries\n",
+				mdwc->extcon_retries);
+		dwc3_msm_extcon_adopt_state(mdwc);
+		return;
+	}
+
+	if (++mdwc->extcon_retries < DWC3_MSM_EXTCON_RETRY_MAX) {
+		schedule_delayed_work(&mdwc->extcon_retry_work,
+				msecs_to_jiffies(DWC3_MSM_EXTCON_RETRY_MS));
+		return;
+	}
+
+	dev_warn(mdwc->dev, "extcon never appeared, no cable detect\n");
 }
 
 static inline const char *dwc3_msm_usb_role_string(enum usb_role role)
@@ -6901,8 +6959,15 @@ static int dwc3_msm_check_extcon_prop(struct platform_device *pdev)
 
 	if (of_property_read_bool(node, "extcon")) {
 		ret = dwc3_msm_extcon_register(mdwc);
-		if (ret)
+		if (ret == -EAGAIN) {
+			dev_warn(mdwc->dev,
+				"extcon not up, starting USB without cable detect\n");
+			schedule_delayed_work(&mdwc->extcon_retry_work,
+					msecs_to_jiffies(DWC3_MSM_EXTCON_RETRY_MS));
+			ret = 0;
+		} else if (ret) {
 			return ret;
+		}
 
 		/*
 		 * dpdm regulator will be turned on to perform apsd
@@ -6925,7 +6990,7 @@ static int dwc3_msm_check_extcon_prop(struct platform_device *pdev)
 			regulator_register_notifier(mdwc->dpdm_reg,
 					&mdwc->dpdm_nb);
 		} else {
-			if (!mdwc->role_switch &&
+			if (!mdwc->role_switch && mdwc->extcon &&
 			    dwc3_msm_extcon_is_valid_source(mdwc))
 				queue_work(mdwc->sm_usb_wq, &mdwc->sm_work);
 		}
@@ -7016,6 +7081,7 @@ static int dwc3_msm_probe(struct platform_device *pdev)
 	INIT_WORK(&mdwc->restart_usb_work, dwc3_restart_usb_work);
 	INIT_WORK(&mdwc->sm_work, dwc3_otg_sm_work);
 	INIT_DELAYED_WORK(&mdwc->perf_vote_work, msm_dwc3_perf_vote_work);
+	INIT_DELAYED_WORK(&mdwc->extcon_retry_work, dwc3_msm_extcon_retry_work);
 
 	dwc3_msm_debug_init(mdwc);
 
@@ -7145,6 +7211,7 @@ static void dwc3_msm_remove(struct platform_device *pdev)
 
 	if (diag_dload)
 		iounmap(diag_dload);
+	cancel_delayed_work_sync(&mdwc->extcon_retry_work);
 	usb_role_switch_unregister(mdwc->role_switch);
 
 	if (mdwc->dpdm_nb.notifier_call) {

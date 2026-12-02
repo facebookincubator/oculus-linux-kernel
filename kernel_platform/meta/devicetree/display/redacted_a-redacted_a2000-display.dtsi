@@ -13,14 +13,14 @@
 	qcom,dsi-select-clocks = "pll_byte_clk0", "pll_dsi_clk0";
 	qcom,mdss-dsi-display-timings {
 		timing@0 {
-			qcom,mdss-dsi-panel-phy-timings = [00 0C 03 03 10 1D 03
-				03 03 02 02 04 0B 08];
+			qcom,mdss-dsi-panel-phy-timings = [00 0f 03 03 11 1D 04
+				04 03 02 04 00 0D 09];
 			qcom,display-topology = <1 0 1>;
 			qcom,default-topology-index = <0>;
 		};
 		timing@1 {
-			qcom,mdss-dsi-panel-phy-timings = [00 0C 03 03 10 1D 03
-				03 03 02 02 04 0B 08];
+			qcom,mdss-dsi-panel-phy-timings = [00 0f 03 03 11 1D 04
+				04 03 02 04 00 0D 09];
 			qcom,display-topology = <1 0 1>;
 			qcom,default-topology-index = <0>;
 		};

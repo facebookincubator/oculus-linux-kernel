@@ -23,6 +23,8 @@
 
 #define MOD_CLOCK  1389			//nano second
 
+static void config_als(struct ams_chip *chip);
+
 #ifdef CONFIG_QUALCOMM_AP
 #include <linux/sensors.h>
 static struct sensors_classdev als_sensors_cdev = {
@@ -61,6 +63,7 @@ struct als_chip {
     bool auto_gain;
     uint32_t scalar_k_clear;
     uint32_t scalar_k_ir;
+    uint32_t ratio_clear_ir;
 #ifdef CONFIG_QUALCOMM_AP
     struct sensors_classdev cdev;
 #endif
@@ -138,27 +141,95 @@ static void set_als_persistence(struct ams_chip *chip, uint8_t persistence)
     als->persist = persistence;
 }
 
-static void enable_als(struct ams_chip *chip, uint8_t enable)
+static int enable_als(struct ams_chip *chip, uint8_t enable)
 {
     struct als_chip *als = get_als_chip(chip);
+    struct device *dev = &chip->client->dev;
+    int ret;
 
     if (enable) {
-        ams_i2c_modify(chip->client, chip->shadow,
-                       TSL2521_REG_ENABLE, 0x2, 0x2);
-        ams_i2c_modify(chip->client, chip->shadow,
-                       TSL2521_REG_INTENAB, TSL2521_MASK_AIEN, TSL2521_MASK_AIEN);
-        ams_i2c_modify(chip->client, chip->shadow,
-                       TSL2521_REG_INTENAB, TSL2521_MASK_SIEN, TSL2521_MASK_SIEN);
+        ret = tsl2521_verify_and_reinit(chip);
+        if (ret < 0) {
+            dev_err(dev, "%s: register check failed: %d\n", __func__, ret);
+            goto out_disabled;
+        }
+        if (ret > 0)
+            config_als(chip);
 
+        ret = ams_i2c_modify(chip->client, chip->shadow,
+                             TSL2521_REG_ENABLE, 0x2, 0x2);
+        if (!ret)
+            ret = ams_i2c_modify(chip->client, chip->shadow,
+                                 TSL2521_REG_INTENAB,
+                                 TSL2521_MASK_AIEN, TSL2521_MASK_AIEN);
+        if (!ret)
+            ret = ams_i2c_modify(chip->client, chip->shadow,
+                                 TSL2521_REG_INTENAB,
+                                 TSL2521_MASK_SIEN, TSL2521_MASK_SIEN);
+        if (ret < 0) {
+            dev_err(dev, "%s: failed to write enable bits: %d\n",
+                    __func__, ret);
+            goto out_disabled;
+        }
+
+        {
+            uint8_t reg_enable = 0;
+            uint8_t reg_intenab = 0;
+            bool confirmed = true;
+
+            if (ams_i2c_read(chip->client, TSL2521_REG_ENABLE,
+                             &reg_enable) < 0 ||
+                !(reg_enable & 0x2)) {
+                confirmed = false;
+            }
+            if (ams_i2c_read(chip->client, TSL2521_REG_INTENAB,
+                             &reg_intenab) < 0 ||
+                (reg_intenab & (TSL2521_MASK_AIEN | TSL2521_MASK_SIEN)) !=
+                    (TSL2521_MASK_AIEN | TSL2521_MASK_SIEN)) {
+                confirmed = false;
+            }
+            if (!confirmed) {
+                dev_err(dev,
+                        "%s: enable bits not confirmed (ENABLE=%02X INTENAB=%02X), disabling\n",
+                        __func__, reg_enable, reg_intenab);
+                ams_i2c_modify(chip->client, chip->shadow,
+                               TSL2521_REG_INTENAB,
+                               TSL2521_MASK_AIEN, 0x00);
+                ams_i2c_modify(chip->client, chip->shadow,
+                               TSL2521_REG_ENABLE, 0x02, 0x00);
+                ret = -EIO;
+                goto out_disabled;
+            }
+        }
     } else {
-        ams_i2c_modify(chip->client, chip->shadow,
-                       TSL2521_REG_INTENAB, TSL2521_MASK_AIEN, 0x00);
-        ams_i2c_modify(chip->client, chip->shadow,
-                       TSL2521_REG_ENABLE, 0x02, 0x00);
+        int ret2;
 
+        ret = ams_i2c_modify(chip->client, chip->shadow,
+                             TSL2521_REG_INTENAB, TSL2521_MASK_AIEN, 0x00);
+        if (ret < 0)
+            dev_err(dev, "%s: failed to clear AIEN: %d\n", __func__, ret);
+        ret2 = ams_i2c_modify(chip->client, chip->shadow,
+                              TSL2521_REG_ENABLE, 0x02, 0x00);
+        if (ret2 < 0) {
+            dev_err(dev, "%s: failed to clear AEN: %d\n", __func__, ret2);
+            if (ret >= 0)
+                ret = ret2;
+        }
+        if (ret < 0) {
+            /* Leave als->enabled set so the next open retries the disable. */
+            als->valid = 0;
+            return ret;
+        }
     }
+
     als->enabled = enable;
     als->valid = 0;
+    return 0;
+
+out_disabled:
+    als->enabled = 0;
+    als->valid = 0;
+    return ret;
 }
 
 
@@ -277,7 +348,25 @@ int compute_lux(struct ams_chip *chip, struct als_channels *channels)
     /* Clear channel only, so always the clear gain */
     again = mod_gain_tbl_x10[channels->clear_gain];
 
-    if (clear_data == 0)
+    if (als->ratio_clear_ir) {
+        int32_t ir_data = (int32_t)channels->ir;
+        int32_t ir_gain;
+
+        if (channels->ir_gain >=
+            (sizeof(mod_gain_tbl_x10) / sizeof(mod_gain_tbl_x10[0]))) {
+            dev_err(&chip->client->dev,
+                    "compute_lux: invalid ir gain code %d\n", channels->ir_gain);
+            return -1;
+        }
+        ir_gain = mod_gain_tbl_x10[channels->ir_gain];
+
+        if (ir_gain && channels->clear_gain != channels->ir_gain)
+            ir_data = (int32_t)((int64_t)ir_data * again / ir_gain);
+
+        clear_data -= (int32_t)((int64_t)als->ratio_clear_ir * ir_data / 1000);
+    }
+
+    if (clear_data <= 0)
         return 0;
 
     atime = get_atime_ms(chip);
@@ -311,7 +400,10 @@ static ssize_t enable_store(struct device *dev, struct device_attribute *attr,
         AMS_MUTEX_UNLOCK(&chip->lock);
         return count;
     }
-    enable_als(chip, (uint8_t)enable);
+    if (enable_als(chip, (uint8_t)enable) < 0) {
+        AMS_MUTEX_UNLOCK(&chip->lock);
+        return -EIO;
+    }
     AMS_MUTEX_UNLOCK(&chip->lock);
     return count;
 }
@@ -428,6 +520,38 @@ static ssize_t scalar_k_ir_store(struct device *dev, struct device_attribute *at
 
 static struct device_attribute dev_attr_scalar_k_ir = __ATTR(scalar_k_ir, 0664, scalar_k_ir_show, scalar_k_ir_store);
 
+static ssize_t ratio_clear_ir_show(struct device *dev, struct device_attribute *attr, char *buf)
+{
+    struct ams_chip *chip = dev_get_drvdata(dev);
+    struct als_chip *als = get_als_chip(chip);
+    int ret;
+
+    AMS_MUTEX_LOCK(&chip->lock);
+    ret = snprintf(buf, PAGE_SIZE, "%u\n", als->ratio_clear_ir);
+    AMS_MUTEX_UNLOCK(&chip->lock);
+    dev_info(&chip->client->dev, "ratio_clear_ir_show -> %u\n", als->ratio_clear_ir);
+    return ret;
+}
+
+static ssize_t ratio_clear_ir_store(struct device *dev, struct device_attribute *attr,
+                                    const char *buf, size_t count)
+{
+    struct ams_chip *chip = dev_get_drvdata(dev);
+    struct als_chip *als = get_als_chip(chip);
+    uint32_t val;
+
+    if (kstrtou32(buf, 0, &val))
+        return -EINVAL;
+
+    AMS_MUTEX_LOCK(&chip->lock);
+    als->ratio_clear_ir = val;
+    AMS_MUTEX_UNLOCK(&chip->lock);
+    dev_info(&chip->client->dev, "ratio_clear_ir_store -> %u\n", val);
+    return count;
+}
+
+static struct device_attribute dev_attr_ratio_clear_ir = __ATTR(ratio_clear_ir, 0664, ratio_clear_ir_show, ratio_clear_ir_store);
+
 static struct attribute *config_attrs[] = {
     &dev_attr_num_samples.attr,
     &dev_attr_persist.attr,
@@ -435,6 +559,7 @@ static struct attribute *config_attrs[] = {
     &dev_attr_enable.attr,
     &dev_attr_scalar_k_clear.attr,
     &dev_attr_scalar_k_ir.attr,
+    &dev_attr_ratio_clear_ir.attr,
     NULL,
 };
 
@@ -683,21 +808,26 @@ static void config_als(struct ams_chip *chip)
 static int als_open(struct input_dev *input)
 {
     struct ams_chip *chip = dev_get_drvdata(&input->dev);
+    int ret;
 
     dev_info(&chip->client->dev, "opening ALS\n");
+    AMS_MUTEX_LOCK(&chip->lock);
     config_als(chip);
-    enable_als(chip, 1);
-    return 0;
+    ret = enable_als(chip, 1);
+    AMS_MUTEX_UNLOCK(&chip->lock);
+    return ret;
 }
 
 static void als_close(struct input_dev *input)
 {
     struct ams_chip *chip = dev_get_drvdata(&input->dev);
 
+    AMS_MUTEX_LOCK(&chip->lock);
     ams_i2c_modify(chip->client, chip->shadow,
                    TSL2521_REG_INTENAB, TSL2521_MASK_AIEN, 0);
     dev_info(&chip->client->dev, "closing ALS\n");
     enable_als(chip, 0);
+    AMS_MUTEX_UNLOCK(&chip->lock);
 }
 
 #ifdef CONFIG_QUALCOMM_AP
@@ -706,7 +836,7 @@ static int als_set_enable(struct sensors_classdev *sensors_cdev, unsigned int en
     struct als_chip *als = container_of(sensors_cdev, struct als_chip, cdev);
 
     if (enable) {
-        als->input->open(als->input);
+        return als->input->open(als->input);
     } else {
         als->input->close(als->input);
     }

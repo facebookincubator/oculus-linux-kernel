@@ -48,6 +48,8 @@
 		qcom,mdss-brightness-max-level = <2047>;
 		qcom,mdss-brightness-default-level = <256>;
 
+		qcom,bl-update-flag = "no_update_on_display_state_change";
+
 		/* HBM Mode Configuration - 8-bit internal DBV per mode
 		 *
 		 * Panel internal DBV is 8-bit (0-255) for BOTH Normal and HBM modes:
@@ -110,7 +112,6 @@
 					39 01 00 00 00 00 05 2B 00 00 01 D1 /* page address set */
 					15 01 00 00 00 00 02 FF 10 /* Page Sel */
 					15 01 00 00 00 00 02 53 24 /* Dimming speed, normal transition, BL control */
-					15 01 00 00 32 00 02 51 80 /* Default brightness 8-bit: DBV 128 (~200 nits) */
 					05 01 00 00 78 00 02 29 00 /* display on */
 				];
 
@@ -165,11 +166,24 @@
 				qcom,mdss-dsi-h-left-border = <0>;
 				qcom,mdss-dsi-h-right-border = <0>;
 				qcom,mdss-dsi-v-bottom-border = <0>;
-				qcom,mdss-dsi-panel-clockrate = <529991352>;
+				qcom,mdss-dsi-panel-clockrate = <368400000>;
 				qcom,mdss-dsi-timing-switch-command = [
 					05 01 00 00 00 00 02 39 00
 				];
 				qcom,mdss-dsi-on-command = [
+					05 01 00 00 64 00 02 11 00 /* sleep out */
+					15 01 00 00 00 00 02 FF 10 /* Page Sel */
+					15 01 00 00 00 00 02 35 00 /* TE on */
+					15 01 00 00 00 00 02 FF 21 /* Page Sel Dim Ctrl */
+					15 01 00 00 00 00 02 57 12 //* DIM Step up */
+					15 01 00 00 00 00 02 58 12 //* DIM Step down */
+					39 01 00 00 00 00 05 2A 00 00 01 D1 /* Col. address set */
+					39 01 00 00 00 00 05 2B 00 00 01 D1 /* page address set */
+					15 01 00 00 00 00 02 FF 10 /* Page Sel */
+					15 01 00 00 00 00 02 53 24 /* Dimming speed, normal transition, BL control */
+					15 01 00 00 32 00 02 51 80 /* Default brightness 8-bit: DBV 128 (~200 nits) */
+					05 01 00 00 78 00 02 29 00 /* display on */
+					05 01 00 00 78 00 02 39 00 /* switch to idle mode */
 				];
 				qcom,mdss-dsi-off-command = [
 				];

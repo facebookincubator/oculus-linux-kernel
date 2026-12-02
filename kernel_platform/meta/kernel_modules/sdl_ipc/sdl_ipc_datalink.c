@@ -9,8 +9,12 @@
 #include <linux/of.h>
 #include <linux/interrupt.h>
 #include <linux/delay.h>
+#include <linux/crc32.h>
+#include <linux/slab.h>
 
 #define SDL_DATALINK_ALERT_IN_TIMEOUT_MS	(5000)
+#define SDL_IPC_RBP_ALERT_POLL_MS	(10)
+#define SDL_IPC_RBP_ALERT_HOLD_MS	(100)
 
 /*
  * Enter ready_in polling mode if an IRQ occurs once every 2ms or more on
@@ -25,6 +29,191 @@
 #define SDL_IPC_POLLING_DIABLE_RATE_THRESHOLD (125)
 
 static int sdl_ipc_datalink_dsync(struct sdl_ipc_datalink *datalink);
+
+static void sdl_ipc_datalink_rbp_alert_work(struct kthread_work *work)
+{
+	struct kthread_delayed_work *dwork;
+	struct sdl_ipc_datalink *datalink;
+	struct sdl_ipc_instance *sdl_instance;
+	struct rbp_status last;
+	bool have_last = false;
+	bool reschedule = false;
+	unsigned int delay_ms = SDL_IPC_RBP_ALERT_HOLD_MS;
+	int ret;
+
+	dwork = container_of(work, struct kthread_delayed_work, work);
+	datalink = container_of(dwork, struct sdl_ipc_datalink,
+				rbp_alert_work);
+	sdl_instance = datalink->sdl_instance;
+
+	if (!READ_ONCE(datalink->rbp) || READ_ONCE(datalink->removal))
+		goto clear;
+
+	/*
+	 * The alert that initiated the handover can still be high when RBP becomes
+	 * active. It is never a restart. Observe the line low before arming this
+	 * detector, then sample it again to close the edge-versus-arm race.
+	 */
+	if (!READ_ONCE(datalink->rbp_alert_armed)) {
+		if (gpiod_get_value_cansleep(datalink->gpio_request_ready_in) > 0) {
+			reschedule = true;
+			delay_ms = SDL_IPC_RBP_ALERT_POLL_MS;
+			goto out;
+		}
+
+		WRITE_ONCE(datalink->rbp_alert_armed, true);
+		if (gpiod_get_value_cansleep(datalink->gpio_request_ready_in) > 0)
+			atomic_cmpxchg(&datalink->rbp_alert_pending, 0, 1);
+		/* Keep sampling while RBP owns the bus. Polling-mode entry can
+		 * leave the GPIO edge unavailable despite re-enabling the IRQ. */
+		reschedule = true;
+		delay_ms = atomic_read(&datalink->rbp_alert_pending) ?
+			SDL_IPC_RBP_ALERT_HOLD_MS : SDL_IPC_RBP_ALERT_POLL_MS;
+		goto out;
+	}
+
+	if (!atomic_read(&datalink->rbp_alert_pending)) {
+		if (gpiod_get_value_cansleep(datalink->gpio_request_ready_in) > 0) {
+			atomic_cmpxchg(&datalink->rbp_alert_pending, 0, 1);
+			delay_ms = SDL_IPC_RBP_ALERT_HOLD_MS;
+		} else {
+			delay_ms = SDL_IPC_RBP_ALERT_POLL_MS;
+		}
+		reschedule = true;
+		goto out;
+	}
+
+	if (gpiod_get_value_cansleep(datalink->gpio_request_ready_in) < 1)
+		goto clear;
+
+	/*
+	 * A normal pulse has had 100 ms to disappear. A request that remains high
+	 * is a restarted peer waiting to send SYNC on a bus RBP still owns.
+	 */
+	atomic_set(&datalink->rbp_aborting, 1);
+	dev_warn(&sdl_instance->spi->dev,
+		 "peer asserted request-ready during RBP; aborting and resyncing\n");
+
+	/*
+	 * Set rbp_aborting before waiting for the sysfs lock. A writer already in
+	 * progress then observes ECONNRESET at its next frame boundary and gets out
+	 * of the way; no new writer can enter the send path.
+	 */
+	mutex_lock(&sdl_instance->rbp_sysfs_lock);
+	if (!READ_ONCE(datalink->rbp) || READ_ONCE(datalink->removal)) {
+		atomic_set(&datalink->rbp_aborting, 0);
+		mutex_unlock(&sdl_instance->rbp_sysfs_lock);
+		goto clear;
+	}
+
+	/*
+	 * Retire both queued slots, keep only valid status, discard the staged tail,
+	 * and rewind to the last position the receiver confirmed.
+	 */
+	ret = sdl_ipc_datalink_rbp_drain(datalink, &last, &have_last);
+	if (ret)
+		dev_warn(&sdl_instance->spi->dev,
+			 "%s: RBP drain failed; ret=%d\n", __func__, ret);
+	if (have_last)
+		datalink->rbp_committed_off = last.committed_off;
+	datalink->rbp_stage_len = 0;
+	datalink->rbp_offset = datalink->rbp_committed_off;
+
+	ret = sdl_ipc_datalink_rbp_abort(datalink);
+	if (ret && ret != -EALREADY)
+		dev_err(&sdl_instance->spi->dev,
+			"%s: RBP abort failed; ret=%d\n", __func__, ret);
+	mutex_unlock(&sdl_instance->rbp_sysfs_lock);
+	goto clear;
+
+clear:
+	atomic_set(&datalink->rbp_alert_pending, 0);
+	if (READ_ONCE(datalink->rbp) && !READ_ONCE(datalink->removal)) {
+		reschedule = true;
+		delay_ms = SDL_IPC_RBP_ALERT_POLL_MS;
+	}
+out:
+	if (reschedule)
+		kthread_mod_delayed_work(&sdl_instance->transport.transport_worker,
+					 &datalink->rbp_alert_work,
+					 msecs_to_jiffies(delay_ms));
+}
+#if IS_ENABLED(CONFIG_SDL_IPC_PKT_STATS)
+/*
+ * Stamp the moment the remote asked to transfer. Only the 0->1 edge counts: the
+ * alert can be re-observed by the polling loop after the irq already saw it, and
+ * taking the later stamp would bill the wait to the wrong packet.
+ */
+static void sdl_ipc_datalink_mark_rmt_req(struct sdl_ipc_datalink *datalink)
+{
+	u64 now;
+
+	if (test_and_set_bit(SDL_IPC_DL_S_RMT_REQ, &datalink->state))
+		return;
+
+	now = ktime_get_ns();
+	datalink->pkt_ts_alert = now;
+
+	/*
+	 * Bill the idle span once and only against the packet that opened it. The
+	 * remote routinely re-alerts while we are still processing the previous
+	 * packet, at which point this stamp is two packets old -- charging that
+	 * would report a whole extra packet period as handshake wait.
+	 */
+	if (datalink->pkt_ts_rx_end && now > datalink->pkt_ts_rx_end) {
+		u64 idle = now - datalink->pkt_ts_rx_end;
+
+		datalink->pkt_ns_alert += idle;
+		if (idle > datalink->pkt_ns_alert_max)
+			datalink->pkt_ns_alert_max = idle;
+		datalink->pkt_ts_rx_end = 0;
+	}
+
+	if (datalink->pkt_ts_req_out && now > datalink->pkt_ts_req_out) {
+		u64 rtt = now - datalink->pkt_ts_req_out;
+
+		datalink->pkt_ns_handshake += rtt;
+		datalink->pkt_handshake_count++;
+		if (rtt > datalink->pkt_ns_handshake_max)
+			datalink->pkt_ns_handshake_max = rtt;
+		datalink->pkt_ts_req_out = 0;
+	}
+}
+#else
+static void sdl_ipc_datalink_mark_rmt_req(struct sdl_ipc_datalink *datalink)
+{
+	set_bit(SDL_IPC_DL_S_RMT_REQ, &datalink->state);
+}
+#endif /* CONFIG_SDL_IPC_PKT_STATS */
+
+#if IS_ENABLED(CONFIG_SDL_IPC_PKT_STATS)
+void sdl_ipc_datalink_stats_reset(struct sdl_ipc_datalink *datalink)
+{
+	datalink->pkt_ns_alert = 0;
+	datalink->pkt_ns_irq_to_tx = 0;
+	datalink->pkt_ns_spi = 0;
+	datalink->pkt_ns_cb_to_rx = 0;
+	datalink->pkt_ns_rx = 0;
+	datalink->pkt_ns_alert_max = 0;
+	datalink->pkt_ns_cb_to_rx_max = 0;
+	datalink->pkt_ns_rx_max = 0;
+	datalink->pkt_ns_handshake = 0;
+	datalink->pkt_ns_handshake_max = 0;
+	datalink->pkt_handshake_count = 0;
+	datalink->pkt_count = 0;
+	datalink->pkt_ns_wake = 0;
+	datalink->pkt_ns_wake_max = 0;
+	datalink->pkt_wake_count = 0;
+	datalink->pkt_ns_gpio = 0;
+	datalink->pkt_gpio_count = 0;
+
+	/*
+	 * Drop the open span too, so the first packet of the new window is not
+	 * billed for however long we happened to be idle before the reset.
+	 */
+	datalink->pkt_ts_rx_end = 0;
+}
+#endif /* CONFIG_SDL_IPC_PKT_STATS */
 
 /* note: this work runs on the same kworker as our state machine */
 static void sdl_ipc_datalink_alert_in_timeout_work(struct kthread_work *work)
@@ -56,6 +245,7 @@ static void sdl_ipc_datalink_alert_in_timeout_work(struct kthread_work *work)
 	 * asserted, we have no need to act.
 	 */
 	if (!datalink->running || datalink->removal || datalink->suspended ||
+	    datalink->rbp ||
 	    test_bit(SDL_IPC_DL_S_RMT_REQ, &datalink->state))
 		goto out;
 
@@ -94,6 +284,7 @@ static void sdl_ipc_datalink_alert_in_timeout_work(struct kthread_work *work)
 	}
 
 	/* attempt to re-sync with the remote processor as a remediation step */
+	sdl_ipc_wake_link_error(sdl_instance, "timeout");
 	ret = sdl_ipc_datalink_dsync(datalink);
 	if (ret) {
 		/* Only log on first failure; subsequent failures implied by timeout logs */
@@ -130,6 +321,9 @@ static void sdl_ipc_datalink_set_req_rdy_out(struct sdl_ipc_datalink *datalink,
 {
 	struct gpio_descs *gpios = datalink->gpio_request_ready_out;
 	unsigned long values = active ? ~0UL : 0UL;
+#if IS_ENABLED(CONFIG_SDL_IPC_PKT_STATS)
+	u64 gpio_t0 = ktime_get_ns();
+#endif /* CONFIG_SDL_IPC_PKT_STATS */
 
 	/*
 	 * If we're setting to active, kick off a timeout for how long we'll wait
@@ -179,13 +373,34 @@ static void sdl_ipc_datalink_set_req_rdy_out(struct sdl_ipc_datalink *datalink,
 	 * This may block until the remote is ready to receive, which is the whole
 	 * point -- the alert below must not go out ahead of it.
 	 */
-	if (active && !datalink->req_rdy_out_active)
+	if (active && !datalink->req_rdy_out_active) {
+		u64 t0 = ktime_get_ns();
+		u64 elapsed;
+
 		sdl_ipc_remote_wake_request(datalink->remote_wake);
+
+		elapsed = ktime_get_ns() - t0;
+#if IS_ENABLED(CONFIG_SDL_IPC_PKT_STATS)
+		datalink->pkt_ns_wake += elapsed;
+		datalink->pkt_wake_count++;
+		if (elapsed > datalink->pkt_ns_wake_max)
+			datalink->pkt_ns_wake_max = elapsed;
+#endif /* CONFIG_SDL_IPC_PKT_STATS */
+		(void)elapsed;
+	}
 
 	datalink->req_rdy_out_active = active;
 
 	gpiod_set_array_value_cansleep(gpios->ndescs, gpios->desc,
 				       gpios->info, &values);
+#if IS_ENABLED(CONFIG_SDL_IPC_PKT_STATS)
+	datalink->pkt_ns_gpio += ktime_get_ns() - gpio_t0;
+	datalink->pkt_gpio_count++;
+
+	/* Start the handshake clock only once the alert is actually on the pad. */
+	if (active)
+		datalink->pkt_ts_req_out = ktime_get_ns();
+#endif /* CONFIG_SDL_IPC_PKT_STATS */
 }
 
 static void sdl_ipc_datalink_toggle_tx_index(struct sdl_ipc_datalink *datalink)
@@ -213,6 +428,11 @@ static void sdl_ipc_datalink_spi_complete_cb(void *context)
 {
 	struct sdl_ipc_datalink *datalink = context;
 	int ret;
+
+#if IS_ENABLED(CONFIG_SDL_IPC_PKT_STATS)
+	datalink->pkt_ts_done = ktime_get_ns();
+	datalink->pkt_ns_spi += datalink->pkt_ts_done - datalink->pkt_ts_submit;
+#endif /* CONFIG_SDL_IPC_PKT_STATS */
 
 	/* determine if the transfer failed */
 	if (datalink->s_message.status) {
@@ -277,6 +497,23 @@ static int sdl_ipc_datalink_spi_async(struct sdl_ipc_datalink *datalink,
 	dev_dbg(&datalink->sdl_instance->spi->dev,
 		"%s: len=%u\n",
 		__func__, len);
+
+#if IS_ENABLED(CONFIG_SDL_IPC_PKT_STATS)
+	datalink->pkt_ts_submit = ktime_get_ns();
+	if (datalink->pkt_ts_alert) {
+		/*
+		 * Run from whichever came last. An alert raised while the previous
+		 * packet was still in rx predates that packet finishing, and
+		 * measuring from it would fold the tail of the previous packet into
+		 * this one's build time.
+		 */
+		u64 from = max(datalink->pkt_ts_alert, datalink->pkt_ts_rx_end);
+
+		if (datalink->pkt_ts_submit > from)
+			datalink->pkt_ns_irq_to_tx += datalink->pkt_ts_submit - from;
+		datalink->pkt_ts_alert = 0;
+	}
+#endif /* CONFIG_SDL_IPC_PKT_STATS */
 
 	ret = spi_async(datalink->sdl_instance->spi, &datalink->s_message);
 	if (ret) {
@@ -367,8 +604,24 @@ static irqreturn_t sdl_ipc_datalink_irq_handler(int irq, void *priv)
 	if (gpiod_get_value_cansleep(datalink->gpio_request_ready_in) < 1)
 		return IRQ_HANDLED;
 
+	/*
+	 * SDL is quiesced while RBP owns the bus. A fresh, persistent request in
+	 * that interval is the peer's boot-time SYNC request, not SDL work that can
+	 * be serviced in place. Latch it and let delayed work qualify the level and
+	 * perform the sleeping teardown.
+	 */
+	if (READ_ONCE(datalink->rbp)) {
+		if (READ_ONCE(datalink->rbp_alert_armed) &&
+		    atomic_cmpxchg(&datalink->rbp_alert_pending, 0, 1) == 0)
+			kthread_mod_delayed_work(
+				&datalink->sdl_instance->transport.transport_worker,
+				&datalink->rbp_alert_work,
+				msecs_to_jiffies(SDL_IPC_RBP_ALERT_HOLD_MS));
+		return IRQ_HANDLED;
+	}
+
 	/* the remote processor has asserted its alert gpio */
-	set_bit(SDL_IPC_DL_S_RMT_REQ, &datalink->state);
+	sdl_ipc_datalink_mark_rmt_req(datalink);
 
 	sdl_ipc_irq_history_update(datalink);
 
@@ -383,6 +636,8 @@ static irqreturn_t sdl_ipc_datalink_irq_handler(int irq, void *priv)
 			__func__);
 		return IRQ_HANDLED;
 	}
+
+	sdl_ipc_wake_irq(datalink->sdl_instance, irq);
 
 	/*
 	 * MCU responded. Bump the response generation so a pending (or
@@ -441,6 +696,11 @@ int sdl_ipc_datalink_init(struct sdl_ipc_instance *sdl_instance,
 	atomic_set(&datalink->alert_in_resp_gen, 0);
 	datalink->alert_in_armed_gen = 0;
 	datalink->alert_in_deadline_active = false;
+	atomic_set(&datalink->rbp_alert_pending, 0);
+	atomic_set(&datalink->rbp_aborting, 0);
+	datalink->rbp_alert_armed = false;
+	kthread_init_delayed_work(&datalink->rbp_alert_work,
+				  sdl_ipc_datalink_rbp_alert_work);
 
 	/* parse device tree properties */
 	of_node = sdl_instance->spi->dev.of_node;
@@ -814,6 +1074,7 @@ int sdl_ipc_datalink_remove(struct sdl_ipc_datalink *datalink)
 	 * deadlock with kworker thread
 	 */
 	kthread_cancel_delayed_work_sync(&datalink->alert_in_timeout_work);
+	kthread_cancel_delayed_work_sync(&datalink->rbp_alert_work);
 
 	return ret;
 }
@@ -849,6 +1110,14 @@ static int sdl_ipc_datalink_dsync(struct sdl_ipc_datalink *datalink)
 {
 	int ret;
 
+	/*
+	 * The remote has to advertise again on the next sync. A coprocessor that
+	 * resets into a different image comes back through here, and carrying
+	 * the old capabilities across would let us hand the bus to something
+	 * that no longer has a receiver.
+	 */
+	datalink->remote_caps = 0;
+
 	ret = sdl_ipc_datalink_stop(datalink);
 	if (ret) {
 		dev_err(&datalink->sdl_instance->spi->dev,
@@ -868,16 +1137,38 @@ static int sdl_ipc_datalink_dsync(struct sdl_ipc_datalink *datalink)
 	return 0;
 }
 
+/*
+ * @sync_len is what the remote declared in the header, which decides how much
+ * of the payload can be trusted: the CRC covers exactly that many bytes.
+ */
 static int sdl_ipc_datalink_parse_sync(struct sdl_ipc_datalink *datalink,
-				       const struct sdl_ipc_sync *sync)
+				       const struct sdl_ipc_sync *sync,
+				       u16 sync_len)
 {
 	u8 version_major;
 	u8 version_minor;
 	u16 version_rev;
 	u16 mtu_size;
+	u16 caps;
 
 	sdl_ipc_from_sync(sync, &version_major, &version_minor, &version_rev,
-			  &mtu_size);
+			  &mtu_size, &caps);
+
+	/*
+	 * A remote older than the capability field declares only the version,
+	 * so the bytes holding caps are outside its CRC and hold whatever its
+	 * transmit buffer happened to carry. Reading them would invent
+	 * capabilities out of stale data.
+	 *
+	 * The MTU is read either way. It sits in the same undeclared region on
+	 * such a remote, and has always been read from there, so honoring the
+	 * length here would change which MTU we negotiate with every device
+	 * already in the field.
+	 */
+	if (sync_len < sizeof(*sync)) {
+		caps = 0;
+	}
+
 	if (version_major != SDL_IPC_VERSION_MAJOR ||
 	    version_minor != SDL_IPC_VERSION_MINOR) {
 		/* Assume that major or minor mismatch == incompatibility. */
@@ -905,14 +1196,20 @@ static int sdl_ipc_datalink_parse_sync(struct sdl_ipc_datalink *datalink,
 			 version_rev);
 	}
 
+	/* Recorded only for a remote whose version we accepted. */
+	datalink->remote_caps = caps;
+
 	/* determine our usable MTU */
 	datalink->mtu = min_t(u16, datalink->local_mtu, mtu_size);
 	dev_info(&datalink->sdl_instance->spi->dev,
-		 "%s: local_mtu=%hu remote_mtu=%hu chosen_mtu=%hu\n",
+		 "%s: local_mtu=%hu remote_mtu=%hu chosen_mtu=%hu sync_len=%hu remote_caps=0x%04x%s\n",
 		 __func__,
 		 datalink->local_mtu,
 		 mtu_size,
-		 datalink->mtu);
+		 datalink->mtu,
+		 sync_len,
+		 datalink->remote_caps,
+		 (datalink->remote_caps & SDL_IPC_SYNC_CAP_RBP) ? " rbp" : "");
 
 	return 0;
 }
@@ -1052,7 +1349,8 @@ static int sdl_ipc_datalink_process_rx(struct sdl_ipc_datalink *datalink)
 			 * SDL version reported by the remote.
 			 */
 			ret = sdl_ipc_datalink_parse_sync(datalink,
-							  (const struct sdl_ipc_sync *)hdr->payload);
+							  (const struct sdl_ipc_sync *)hdr->payload,
+							  hdr_len);
 			if (ret) {
 				dev_warn(&sdl_instance->spi->dev,
 					 "%s: sync packet incompatible\n",
@@ -1160,11 +1458,17 @@ static int sdl_ipc_datalink_process_tx(struct sdl_ipc_datalink *datalink)
 			 "%s: generating sync\n",
 			 __func__);
 
+		/*
+		 * The controller drives RBP, so it always has the sending half.
+		 * Advertising it lets a peripheral that reads this field know
+		 * a handover can arrive.
+		 */
 		sdl_ipc_make_sync(sync,
 				  SDL_IPC_VERSION_MAJOR,
 				  SDL_IPC_VERSION_MINOR,
 				  SDL_IPC_VERSION_REV,
-				  datalink->local_mtu);
+				  datalink->local_mtu,
+				  SDL_IPC_SYNC_CAP_RBP);
 		sdl_ipc_make_hdr(hdr,
 				 false,
 				 SDL_IPC_HDR_FMT_SYNC,
@@ -1204,6 +1508,25 @@ static int sdl_ipc_datalink_process_tx(struct sdl_ipc_datalink *datalink)
 				 true,
 				 hdr_format,
 				 hdr_len);
+	} else if (datalink->rbp_pending) {
+		/*
+		 * Announce the handover. Deliberately below the retry and sync
+		 * cases: standing down mid-recovery would leave the remote
+		 * waiting on a packet we are no longer going to send.
+		 */
+		dev_info(&sdl_instance->spi->dev,
+			 "%s: handing bus over to rbp\n",
+			 __func__);
+
+		sdl_ipc_make_hdr(hdr,
+				 false,
+				 datalink->rbp_bench ?
+					SDL_IPC_HDR_FMT_RBP_BENCH :
+					SDL_IPC_HDR_FMT_RBP,
+				 0);
+
+		datalink->rbp_pending = false;
+		datalink->rbp_handover_tx = true;
 	} else {
 		unsigned int payload_bytes_avail;
 
@@ -1268,6 +1591,7 @@ int sdl_ipc_datalink_process_state_machine(struct sdl_ipc_datalink *datalink)
 			 "%s: attempting to remediate SPI failure\n",
 			 __func__);
 		clear_bit(SDL_IPC_DL_S_SPI_FAIL, &datalink->state);
+		sdl_ipc_wake_link_error(sdl_instance, "spi");
 
 		ret = sdl_ipc_datalink_dsync(datalink);
 		if (unlikely(ret)) {
@@ -1289,12 +1613,36 @@ int sdl_ipc_datalink_process_state_machine(struct sdl_ipc_datalink *datalink)
 
 	/* have we successfully completed a SPI transaction? */
 	if (test_bit(SDL_IPC_DL_S_SPI_DONE, &datalink->state)) {
+#if IS_ENABLED(CONFIG_SDL_IPC_PKT_STATS)
+		u64 rx_t0;
+		u64 handoff = ktime_get_ns() - datalink->pkt_ts_done;
+
+		datalink->pkt_ns_cb_to_rx += handoff;
+		if (handoff > datalink->pkt_ns_cb_to_rx_max)
+			datalink->pkt_ns_cb_to_rx_max = handoff;
+#endif /* CONFIG_SDL_IPC_PKT_STATS */
+
 		clear_bit(SDL_IPC_DL_S_SPI_DONE, &datalink->state);
 		clear_bit(SDL_IPC_DL_S_SPI_PEND, &datalink->state);
 		sdl_ipc_datalink_set_req_rdy_out(datalink, false);
 
 		/* time to parse the received buffer */
+#if IS_ENABLED(CONFIG_SDL_IPC_PKT_STATS)
+		rx_t0 = ktime_get_ns();
+#endif /* CONFIG_SDL_IPC_PKT_STATS */
 		ret = sdl_ipc_datalink_process_rx(datalink);
+#if IS_ENABLED(CONFIG_SDL_IPC_PKT_STATS)
+		datalink->pkt_ts_rx_end = ktime_get_ns();
+		datalink->pkt_ns_rx += datalink->pkt_ts_rx_end - rx_t0;
+		if (datalink->pkt_ts_rx_end - rx_t0 > datalink->pkt_ns_rx_max)
+			datalink->pkt_ns_rx_max = datalink->pkt_ts_rx_end - rx_t0;
+		datalink->pkt_count++;
+#endif /* CONFIG_SDL_IPC_PKT_STATS */
+		sdl_ipc_wake_observe_rx(sdl_instance,
+					(struct sdl_ipc_hdr *)datalink->rx_buf,
+					ret,
+					test_bit(SDL_IPC_DL_S_SYNCED,
+						 &datalink->state));
 		if (ret) {
 			sdl_ipc_enable_irq(datalink);
 			dev_err_ratelimited(&sdl_instance->spi->dev,
@@ -1314,13 +1662,43 @@ int sdl_ipc_datalink_process_state_machine(struct sdl_ipc_datalink *datalink)
 			}
 
 			if (ready_in) {
-				set_bit(SDL_IPC_DL_S_RMT_REQ, &datalink->state);
+				sdl_ipc_datalink_mark_rmt_req(datalink);
 				(void) sdl_ipc_transport_trigger_state_machine(&datalink->sdl_instance->transport, true);
 			} else {
 				sdl_ipc_enable_irq(datalink);
 			}
 		}
 	}
+
+	/*
+	 * The handover packet has now been clocked out, so the remote knows to
+	 * stand down. Take ourselves off the bus at the same point.
+	 */
+	if (datalink->rbp_handover_tx &&
+	    !test_bit(SDL_IPC_DL_S_SPI_PEND, &datalink->state)) {
+		datalink->rbp_handover_tx = false;
+		datalink->rbp = true;
+		datalink->rbp_alert_armed = false;
+		atomic_set(&datalink->rbp_alert_pending, 0);
+		atomic_set(&datalink->rbp_aborting, 0);
+		/*
+		 * Polling mode disables ready_in before the handover transaction.
+		 * SDL will not run another transaction while RBP owns the bus, so
+		 * nothing else would re-enable it. The IRQ is the controller's peer
+		 * restart signal during RBP; enable it before arming qualification.
+		 */
+		sdl_ipc_enable_irq(datalink);
+		kthread_mod_delayed_work(&sdl_instance->transport.transport_worker,
+					 &datalink->rbp_alert_work,
+					 0);
+		dev_info(&sdl_instance->spi->dev,
+			 "%s: rbp holds the bus\n",
+			 __func__);
+	}
+
+	/* RBP owns the bus; do not start SDL transactions over the top of it. */
+	if (datalink->rbp)
+		goto out;
 
 	/*
 	 * If there's no SPI transaction still pending, we're free to kick off a
@@ -1374,6 +1752,477 @@ out:
 	return ret;
 }
 
+/*
+ * Clock one RBP frame out and capture the status the peripheral returns on
+ * MISO during the same transfer. Full duplex means the feedback is free: by
+ * the time the frame has gone out we already hold the receiver's state as of
+ * the *previous* frame, so there is never a round trip to wait on.
+ *
+ * Synchronous on purpose. The controller is the only thing driving the bus
+ * here, and spi_sync() back-to-back is what the simple re-arm path is measured
+ * against; overlapping transfers would need a microcode descriptor ring on the
+ * peripheral, which this path deliberately does not assume.
+ */
+int sdl_ipc_datalink_rbp_send(struct sdl_ipc_datalink *datalink,
+			      const void *payload,
+			      u16 len,
+			      u32 offset,
+			      u32 seq,
+			      u8 flags,
+			      struct rbp_status *status_out)
+{
+	struct sdl_ipc_instance *sdl_instance = datalink->sdl_instance;
+	struct spi_transfer xfer = {};
+	struct spi_message msg;
+	struct rbp_hdr *hdr;
+	struct rbp_trailer *trailer;
+#if IS_ENABLED(CONFIG_SDL_IPC_PKT_STATS)
+	u64 crc_t0, spi_t0;
+#endif /* CONFIG_SDL_IPC_PKT_STATS */
+	u32 crc;
+	int ret;
+
+	if (len > RBP_PAYLOAD_SIZE)
+		return -EINVAL;
+
+	if (atomic_read(&datalink->rbp_aborting))
+		return -ECONNRESET;
+
+	if (!datalink->rbp)
+		return -EPERM;
+
+	hdr = (struct rbp_hdr *)datalink->rbp_tx_buf;
+	hdr->magic = cpu_to_le32(RBP_FRAME_MAGIC);
+	hdr->offset = cpu_to_le32(offset);
+	hdr->seq = cpu_to_le32(seq);
+	hdr->len = cpu_to_le16(len);
+	hdr->flags = flags;
+	hdr->rsvd = 0;
+
+	if (len) {
+#if IS_ENABLED(CONFIG_SDL_IPC_PKT_STATS)
+		u64 t0 = ktime_get_ns();
+#endif /* CONFIG_SDL_IPC_PKT_STATS */
+
+		memcpy(datalink->rbp_tx_buf + RBP_HDR_SIZE, payload, len);
+#if IS_ENABLED(CONFIG_SDL_IPC_PKT_STATS)
+		datalink->rbp_ns_copy += ktime_get_ns() - t0;
+#endif /* CONFIG_SDL_IPC_PKT_STATS */
+	}
+	if (len < RBP_PAYLOAD_SIZE)
+		memset(datalink->rbp_tx_buf + RBP_HDR_SIZE + len, 0,
+		       RBP_PAYLOAD_SIZE - len);
+
+	/* IEEE 802.3 over header then valid payload, matching the firmware. */
+	/*
+	 * crc32_le() carries a raw running value, so the payload continues from
+	 * the header's result directly and the inversion happens once, at the
+	 * end. Re-seeding with ~crc would restart the register mid-message and
+	 * disagree with the receiver's crc32_ieee_update() chain.
+	 */
+#if IS_ENABLED(CONFIG_SDL_IPC_PKT_STATS)
+	crc_t0 = ktime_get_ns();
+#endif /* CONFIG_SDL_IPC_PKT_STATS */
+	crc = crc32_le(~0U, datalink->rbp_tx_buf, RBP_HDR_SIZE);
+	crc = ~crc32_le(crc, datalink->rbp_tx_buf + RBP_HDR_SIZE, len);
+#if IS_ENABLED(CONFIG_SDL_IPC_PKT_STATS)
+	datalink->rbp_ns_crc += ktime_get_ns() - crc_t0;
+#endif /* CONFIG_SDL_IPC_PKT_STATS */
+
+	trailer = (struct rbp_trailer *)(datalink->rbp_tx_buf + RBP_HDR_SIZE +
+					 RBP_PAYLOAD_SIZE);
+	memset(trailer, 0, sizeof(*trailer));
+	trailer->crc32 = cpu_to_le32(crc);
+
+	xfer.tx_buf = datalink->rbp_tx_buf;
+	xfer.rx_buf = datalink->rbp_rx_buf;
+	xfer.len = RBP_FRAME_SIZE;
+
+	spi_message_init_with_transfers(&msg, &xfer, 1);
+
+#if IS_ENABLED(CONFIG_SDL_IPC_PKT_STATS)
+	spi_t0 = ktime_get_ns();
+#endif /* CONFIG_SDL_IPC_PKT_STATS */
+	ret = spi_sync(sdl_instance->spi, &msg);
+#if IS_ENABLED(CONFIG_SDL_IPC_PKT_STATS)
+	datalink->rbp_ns_spi += ktime_get_ns() - spi_t0;
+#endif /* CONFIG_SDL_IPC_PKT_STATS */
+	if (ret) {
+		dev_err(&sdl_instance->spi->dev,
+			"%s: spi_sync failed; ret=%d\n", __func__, ret);
+		return ret;
+	}
+
+	if (status_out) {
+		const struct rbp_status *st =
+			(const struct rbp_status *)datalink->rbp_rx_buf;
+
+		status_out->magic = le32_to_cpu(st->magic);
+		status_out->committed_off = le32_to_cpu(st->committed_off);
+		status_out->last_good_seq = le32_to_cpu(st->last_good_seq);
+		status_out->credit_frames = le16_to_cpu(st->credit_frames);
+		status_out->err = st->err;
+		status_out->flags = st->flags;
+	}
+
+	return 0;
+}
+
+static void sdl_ipc_rbp_complete(void *context)
+{
+	struct rbp_slot *slot = context;
+
+	complete(&slot->done);
+}
+
+/*
+ * Wait for a slot's transfer to retire and hand back the status the receiver
+ * clocked out during it. Because a second frame is already queued behind it,
+ * this status is two frames stale by the time a caller acts on it -- which is
+ * exactly what go-back-N is for: committed_off is absolute, so a rewind lands
+ * in the right place no matter how far ahead the sender ran.
+ */
+static int sdl_ipc_rbp_reclaim(struct sdl_ipc_datalink *datalink,
+			       struct rbp_slot *slot,
+			       struct rbp_status *status_out)
+{
+	if (!slot->in_flight)
+		return 0;
+
+	{
+#if IS_ENABLED(CONFIG_SDL_IPC_PKT_STATS)
+		u64 wait_t0 = ktime_get_ns();
+#endif /* CONFIG_SDL_IPC_PKT_STATS */
+
+		wait_for_completion(&slot->done);
+#if IS_ENABLED(CONFIG_SDL_IPC_PKT_STATS)
+		datalink->rbp_ns_wait += ktime_get_ns() - wait_t0;
+#endif /* CONFIG_SDL_IPC_PKT_STATS */
+	}
+	slot->in_flight = false;
+
+	if (slot->msg.status)
+		return slot->msg.status;
+
+	if (status_out) {
+		const struct rbp_status *st = (const struct rbp_status *)slot->rx;
+
+		status_out->magic = le32_to_cpu(st->magic);
+		status_out->committed_off = le32_to_cpu(st->committed_off);
+		status_out->last_good_seq = le32_to_cpu(st->last_good_seq);
+		status_out->credit_frames = le16_to_cpu(st->credit_frames);
+		status_out->err = st->err;
+		status_out->flags = st->flags;
+	}
+
+	return 0;
+}
+
+int sdl_ipc_datalink_rbp_drain(struct sdl_ipc_datalink *datalink,
+			       struct rbp_status *last_out,
+			       bool *have_last)
+{
+	int i, ret = 0;
+
+	if (have_last)
+		*have_last = false;
+
+	/*
+	 * Reclaim oldest-first so the newest status wins. The caller needs the
+	 * freshest committed_off it can get: the status that reported the error
+	 * is already a couple of frames old, and rewinding to it would resend
+	 * frames the receiver has committed since -- which just fails the
+	 * ordering check and rewinds again.
+	 */
+	for (i = 0; i < SDL_IPC_RBP_INFLIGHT; i++) {
+		u32 idx = (datalink->rbp_slot_idx + i) % SDL_IPC_RBP_INFLIGHT;
+		struct rbp_slot *slot = &datalink->rbp_slots[idx];
+		struct rbp_status st;
+		bool was_in_flight = slot->in_flight;
+		int r = sdl_ipc_rbp_reclaim(datalink, slot, &st);
+
+		if (r) {
+			if (!ret)
+				ret = r;
+			continue;
+		}
+
+		if (was_in_flight && last_out && st.magic == RBP_STATUS_MAGIC) {
+			*last_out = st;
+			if (have_last)
+				*have_last = true;
+		}
+	}
+
+	return ret;
+}
+
+/*
+ * Queue one frame and reclaim the slot it reuses. Returns the status of the
+ * frame that slot last carried, so the caller still sees every receiver reply
+ * -- just delayed by the pipeline depth.
+ */
+int sdl_ipc_datalink_rbp_send_async(struct sdl_ipc_datalink *datalink,
+				    const void *payload,
+				    u16 len,
+				    u32 offset,
+				    u32 seq,
+				    struct rbp_status *status_out,
+				    bool *status_valid)
+{
+	struct sdl_ipc_instance *sdl_instance = datalink->sdl_instance;
+	struct rbp_slot *slot;
+	struct rbp_hdr *hdr;
+	struct rbp_trailer *trailer;
+#if IS_ENABLED(CONFIG_SDL_IPC_PKT_STATS)
+	u64 crc_t0, copy_t0;
+#endif /* CONFIG_SDL_IPC_PKT_STATS */
+	u32 crc;
+	int ret;
+
+	if (len > RBP_PAYLOAD_SIZE)
+		return -EINVAL;
+	if (atomic_read(&datalink->rbp_aborting))
+		return -ECONNRESET;
+	if (!datalink->rbp)
+		return -EPERM;
+
+	slot = &datalink->rbp_slots[datalink->rbp_slot_idx % SDL_IPC_RBP_INFLIGHT];
+
+	*status_valid = slot->in_flight;
+	ret = sdl_ipc_rbp_reclaim(datalink, slot, status_out);
+	if (ret)
+		return ret;
+
+	hdr = (struct rbp_hdr *)slot->tx;
+	hdr->magic = cpu_to_le32(RBP_FRAME_MAGIC);
+	hdr->offset = cpu_to_le32(offset);
+	hdr->seq = cpu_to_le32(seq);
+	hdr->len = cpu_to_le16(len);
+	hdr->flags = 0;
+	hdr->rsvd = 0;
+
+#if IS_ENABLED(CONFIG_SDL_IPC_PKT_STATS)
+	copy_t0 = ktime_get_ns();
+#endif /* CONFIG_SDL_IPC_PKT_STATS */
+	memcpy(slot->tx + RBP_HDR_SIZE, payload, len);
+#if IS_ENABLED(CONFIG_SDL_IPC_PKT_STATS)
+	datalink->rbp_ns_copy += ktime_get_ns() - copy_t0;
+
+	crc_t0 = ktime_get_ns();
+#endif /* CONFIG_SDL_IPC_PKT_STATS */
+	crc = crc32_le(~0U, slot->tx, RBP_HDR_SIZE);
+	crc = ~crc32_le(crc, slot->tx + RBP_HDR_SIZE, len);
+#if IS_ENABLED(CONFIG_SDL_IPC_PKT_STATS)
+	datalink->rbp_ns_crc += ktime_get_ns() - crc_t0;
+#endif /* CONFIG_SDL_IPC_PKT_STATS */
+
+	trailer = (struct rbp_trailer *)(slot->tx + RBP_HDR_SIZE +
+					 RBP_PAYLOAD_SIZE);
+	memset(trailer, 0, sizeof(*trailer));
+	trailer->crc32 = cpu_to_le32(crc);
+
+	reinit_completion(&slot->done);
+	spi_message_init_with_transfers(&slot->msg, &slot->xfer, 1);
+	slot->msg.complete = sdl_ipc_rbp_complete;
+	slot->msg.context = slot;
+
+	ret = spi_async(sdl_instance->spi, &slot->msg);
+	if (ret) {
+		dev_err(&sdl_instance->spi->dev,
+			"%s: spi_async failed; ret=%d\n", __func__, ret);
+		return ret;
+	}
+
+	slot->in_flight = true;
+	datalink->rbp_slot_idx++;
+
+	return 0;
+}
+
+int sdl_ipc_datalink_rbp_enter(struct sdl_ipc_datalink *datalink, bool bench)
+{
+	bool alloc_failed = false;
+	int ret = 0;
+	int i;
+
+	if (!datalink)
+		return -EINVAL;
+
+	rt_mutex_lock(&datalink->lock);
+	if (!datalink->running || datalink->suspended) {
+		ret = -ENODEV;
+		goto out;
+	}
+	if (datalink->rbp || datalink->rbp_pending || datalink->rbp_handover_tx) {
+		ret = -EALREADY;
+		goto out;
+	}
+	if (!test_bit(SDL_IPC_DL_S_SYNCED, &datalink->state)) {
+		/*
+		 * The remote learns about the handover from a packet, so it has
+		 * to be listening to SDL before we can hand anything over.
+		 */
+		ret = -EAGAIN;
+		goto out;
+	}
+	if (!(datalink->remote_caps & SDL_IPC_SYNC_CAP_RBP)) {
+		/*
+		 * The handover is announced in band and takes effect whether or
+		 * not anything answers it. A remote with no receiver leaves the
+		 * bus dark until its watchdog reclaims it, tens of seconds
+		 * later, and every frame sent meanwhile is lost. Refusing here
+		 * keeps that cost off a caller who can simply use SMP instead.
+		 */
+		dev_warn(&datalink->sdl_instance->spi->dev,
+			 "%s: remote does not advertise RBP (caps=0x%04x)\n",
+			 __func__, datalink->remote_caps);
+		ret = -EOPNOTSUPP;
+		goto out;
+	}
+
+	datalink->rbp_tx_buf = kzalloc(RBP_FRAME_SIZE, GFP_KERNEL);
+	datalink->rbp_rx_buf = kzalloc(RBP_FRAME_SIZE, GFP_KERNEL);
+	datalink->rbp_stage = kzalloc(RBP_PAYLOAD_SIZE, GFP_KERNEL);
+	for (i = 0; i < SDL_IPC_RBP_INFLIGHT; i++) {
+		struct rbp_slot *slot = &datalink->rbp_slots[i];
+
+		slot->tx = kzalloc(RBP_FRAME_SIZE, GFP_KERNEL);
+		slot->rx = kzalloc(RBP_FRAME_SIZE, GFP_KERNEL);
+		if (!slot->tx || !slot->rx)
+			alloc_failed = true;
+		slot->xfer.tx_buf = slot->tx;
+		slot->xfer.rx_buf = slot->rx;
+		slot->xfer.len = RBP_FRAME_SIZE;
+		init_completion(&slot->done);
+		slot->in_flight = false;
+	}
+	datalink->rbp_slot_idx = 0;
+	if (!datalink->rbp_tx_buf || !datalink->rbp_rx_buf ||
+	    !datalink->rbp_stage || alloc_failed) {
+		for (i = 0; i < SDL_IPC_RBP_INFLIGHT; i++) {
+			kfree(datalink->rbp_slots[i].tx);
+			kfree(datalink->rbp_slots[i].rx);
+			datalink->rbp_slots[i].tx = NULL;
+			datalink->rbp_slots[i].rx = NULL;
+		}
+		kfree(datalink->rbp_tx_buf);
+		kfree(datalink->rbp_rx_buf);
+		kfree(datalink->rbp_stage);
+		datalink->rbp_tx_buf = NULL;
+		datalink->rbp_rx_buf = NULL;
+		datalink->rbp_stage = NULL;
+		ret = -ENOMEM;
+		goto out;
+	}
+	datalink->rbp_stage_len = 0;
+#if IS_ENABLED(CONFIG_SDL_IPC_PKT_STATS)
+	datalink->rbp_ns_stage = 0;
+	datalink->rbp_ns_copy = 0;
+	datalink->rbp_ns_crc = 0;
+	datalink->rbp_ns_spi = 0;
+	datalink->rbp_ns_wait = 0;
+	datalink->rbp_ns_write = 0;
+#endif /* CONFIG_SDL_IPC_PKT_STATS */
+
+	/*
+	 * rbp_offset is deliberately left alone: the SMP prelude already ran and
+	 * userspace has set it to img_mgmt's upload offset, which is where the
+	 * receiver arms. Resetting it here would restart the stream at zero.
+	 *
+	 * The confirmed position starts equal to it, so the first pass rewinds
+	 * to where the caller seeked rather than to a leftover from an earlier
+	 * stream.
+	 */
+	datalink->rbp_committed_off = datalink->rbp_offset;
+	datalink->rbp_seq = 0;
+	datalink->rbp_bench = bench;
+	datalink->rbp_alert_armed = false;
+	atomic_set(&datalink->rbp_alert_pending, 0);
+	atomic_set(&datalink->rbp_aborting, 0);
+	datalink->rbp_pending = true;
+out:
+	rt_mutex_unlock(&datalink->lock);
+
+	if (ret)
+		return ret;
+
+	/* kick the state machine so the handover packet goes out */
+	return sdl_ipc_datalink_request_work(datalink);
+}
+
+static int sdl_ipc_datalink_rbp_exit_common(struct sdl_ipc_datalink *datalink,
+					    bool force_dsync)
+{
+	bool was_active;
+	int ret = 0;
+	int i;
+
+	if (!datalink)
+		return -EINVAL;
+
+	rt_mutex_lock(&datalink->lock);
+	was_active = datalink->rbp || datalink->rbp_pending ||
+		     datalink->rbp_handover_tx;
+	datalink->rbp = false;
+	datalink->rbp_pending = false;
+	datalink->rbp_handover_tx = false;
+	kfree(datalink->rbp_tx_buf);
+	kfree(datalink->rbp_rx_buf);
+	kfree(datalink->rbp_stage);
+	for (i = 0; i < SDL_IPC_RBP_INFLIGHT; i++) {
+		kfree(datalink->rbp_slots[i].tx);
+		kfree(datalink->rbp_slots[i].rx);
+		datalink->rbp_slots[i].tx = NULL;
+		datalink->rbp_slots[i].rx = NULL;
+		datalink->rbp_slots[i].in_flight = false;
+	}
+	datalink->rbp_tx_buf = NULL;
+	datalink->rbp_rx_buf = NULL;
+	datalink->rbp_stage = NULL;
+	datalink->rbp_stage_len = 0;
+	datalink->rbp_alert_armed = false;
+	atomic_set(&datalink->rbp_alert_pending, 0);
+	if (!force_dsync)
+		atomic_set(&datalink->rbp_aborting, 0);
+	if (force_dsync && was_active)
+		ret = sdl_ipc_datalink_dsync(datalink);
+	rt_mutex_unlock(&datalink->lock);
+
+	if (!was_active)
+		return -EALREADY;
+
+	if (force_dsync)
+		return ret;
+
+	/*
+	 * The peripheral can finish its terminal frame, reclaim the bus and raise
+	 * its SDL request before this side has drained and left. The IRQ handler
+	 * treats an edge taken while rbp is set as a restart signal, not SDL work,
+	 * so that request never set RMT_REQ; the next transaction would then wait
+	 * out the handshake timeout and DSYNC. Take the level now that rbp is
+	 * clear.
+	 */
+	if (gpiod_get_value_cansleep(datalink->gpio_request_ready_in) > 0)
+		sdl_ipc_datalink_mark_rmt_req(datalink);
+
+	/*
+	 * Sync state survived the handover, so there is nothing to rebuild --
+	 * just start transacting again and let queued traffic drain.
+	 */
+	return sdl_ipc_datalink_request_work(datalink);
+}
+
+int sdl_ipc_datalink_rbp_exit(struct sdl_ipc_datalink *datalink)
+{
+	return sdl_ipc_datalink_rbp_exit_common(datalink, false);
+}
+
+int sdl_ipc_datalink_rbp_abort(struct sdl_ipc_datalink *datalink)
+{
+	return sdl_ipc_datalink_rbp_exit_common(datalink, true);
+}
+
 int sdl_ipc_datalink_suspend(struct sdl_ipc_datalink *datalink)
 {
 	struct sdl_ipc_instance *sdl_instance = datalink->sdl_instance;
@@ -1405,6 +2254,8 @@ int sdl_ipc_datalink_resume(struct sdl_ipc_datalink *datalink)
 
 	/* we want to configure our IRQ as edge triggered after resume */
 	sdl_ipc_datalink_irq_free(datalink);
+	/* All level-triggered wake IRQ handlers have completed at this point. */
+	sdl_ipc_wake_resume(sdl_instance);
 	ret = sdl_ipc_datalink_irq_edge_setup(datalink);
 	if (ret) {
 		dev_err(&sdl_instance->spi->dev,

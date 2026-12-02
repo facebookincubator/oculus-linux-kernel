@@ -2,6 +2,7 @@ load("//build/kernel/kleaf:meta/meta_ddk.bzl", "ddk_headers", "define_meta_modul
 
 uefi_log_targets = [
     # keep sorted
+    "solvang",
     "redacted_a",
 ]
 

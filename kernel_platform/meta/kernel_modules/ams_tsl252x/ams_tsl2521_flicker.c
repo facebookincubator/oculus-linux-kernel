@@ -83,16 +83,22 @@ static void report_flicker(struct ams_chip *chip, int type, int value)
     }
 }
 
-static void set_flicker_num_samples(struct ams_chip *chip, uint16_t num_samples)
+static int set_flicker_num_samples(struct ams_chip *chip, uint16_t num_samples)
 {
+    int ret;
+
     chip->flicker_num_samples = num_samples;
 
-    ams_i2c_write(chip->client, chip->shadow,
-                  TSL2521_REG_FD_NR_SAMPLES0, (uint8_t)((uint16_t)num_samples & 0x00FF));
-    ams_i2c_modify(chip->client, chip->shadow,
-                   TSL2521_REG_FD_NR_SAMPLES1,
-                   TSL2521_MASK_FD_NR_SAMPLES_HI,
-                   (uint8_t)(((uint16_t)num_samples & 0x0700) >> 8));
+    ret = ams_i2c_write(chip->client, chip->shadow,
+                        TSL2521_REG_FD_NR_SAMPLES0,
+                        (uint8_t)((uint16_t)num_samples & 0x00FF));
+    if (ret < 0)
+        return ret;
+
+    return ams_i2c_modify(chip->client, chip->shadow,
+                          TSL2521_REG_FD_NR_SAMPLES1,
+                          TSL2521_MASK_FD_NR_SAMPLES_HI,
+                          (uint8_t)(((uint16_t)num_samples & 0x0700) >> 8));
 }
 
 static void get_flicker_num_samples(struct ams_chip *chip)
@@ -105,37 +111,54 @@ static void get_flicker_num_samples(struct ams_chip *chip)
     chip->flicker_num_samples |= (uint16_t)*(uint8_t *)&chip->shadow[TSL2521_REG_FD_NR_SAMPLES0];
 }
 
-static void configure_flicker(struct ams_chip *chip)
+static int configure_flicker(struct ams_chip *chip)
 {
-    set_flicker_num_samples(chip, chip->flicker_num_samples);
+    int ret;
 
-    ams_i2c_modify(chip->client, chip->shadow,
-                   TSL2521_REG_MEAS_MODE0,
-                   TSL2521_MASK_MEASUREMENT_SEQUENCER_SINGLE_SHOT,
-                   TSL2521_MASK_MEASUREMENT_SEQUENCER_SINGLE_SHOT);
+    ret = set_flicker_num_samples(chip, chip->flicker_num_samples);
+    if (ret < 0)
+        return ret;
+
+    return ams_i2c_modify(chip->client, chip->shadow,
+                          TSL2521_REG_MEAS_MODE0,
+                          TSL2521_MASK_MEASUREMENT_SEQUENCER_SINGLE_SHOT,
+                          TSL2521_MASK_MEASUREMENT_SEQUENCER_SINGLE_SHOT);
 }
 
-static void enable_flicker(struct ams_chip *chip, uint8_t enable)
+static int enable_flicker(struct ams_chip *chip, uint8_t enable)
 {
     struct flicker_chip *flicker = get_flicker_chip(chip);
+    int ret;
 
     if (!flicker) {
         dev_err(&chip->client->dev, "enable_flicker: chip->flicker is null, return!!!\n");
-        return;
+        return -ENODEV;
     } else {
         dev_info(&chip->client->dev, "enable_flicker: enabled = %d\n", enable);
     }
     flicker->status = -1;
     if (enable) {
-        configure_flicker(chip);
+        ret = configure_flicker(chip);
+        if (ret < 0) {
+            dev_err(&chip->client->dev,
+                    "enable_flicker: configure failed: %d\n", ret);
+            return ret;
+        }
         ams_tsl2521_fifo_reset(chip);
         ams_tsl2521_enable_fifo(chip, FIFO_FLICKER);
-        ams_i2c_modify(chip->client, chip->shadow,
-                       TSL2521_REG_ENABLE, TSL2521_MASK_FDEN, TSL2521_MASK_FDEN);
-        ams_i2c_modify(chip->client, chip->shadow,
-                       TSL2521_REG_INTENAB, TSL2521_MASK_FIEN, TSL2521_MASK_FIEN);
-        ams_i2c_modify(chip->client, chip->shadow,
-                       TSL2521_REG_INTENAB, TSL2521_MASK_SIEN, TSL2521_MASK_SIEN);
+        ret = ams_i2c_modify(chip->client, chip->shadow,
+                             TSL2521_REG_ENABLE, TSL2521_MASK_FDEN, TSL2521_MASK_FDEN);
+        if (!ret)
+            ret = ams_i2c_modify(chip->client, chip->shadow,
+                                 TSL2521_REG_INTENAB, TSL2521_MASK_FIEN, TSL2521_MASK_FIEN);
+        if (!ret)
+            ret = ams_i2c_modify(chip->client, chip->shadow,
+                                 TSL2521_REG_INTENAB, TSL2521_MASK_SIEN, TSL2521_MASK_SIEN);
+        if (ret < 0) {
+            dev_err(&chip->client->dev,
+                    "enable_flicker: failed to set enable bits: %d\n", ret);
+            return ret;
+        }
 
         flicker->enabled = 1;
     } else {
@@ -152,6 +175,26 @@ static void enable_flicker(struct ams_chip *chip, uint8_t enable)
         chip->frequency = 0;
         wake_up_interruptible(&flicker->raw_wait);
     }
+
+    return 0;
+}
+
+/* Re-apply the flicker enable sequence after a core re-init reset the FIFO
+ * routing and enable bits. */
+int tsl2521_flicker_recover(struct ams_chip *chip)
+{
+    struct flicker_chip *flicker;
+
+    if (!chip->flicker)
+        return 0;
+
+    flicker = get_flicker_chip(chip);
+    if (!flicker->enabled)
+        return 0;
+
+    dev_info(&chip->client->dev, "%s: re-applying flicker config after reinit\n",
+             __func__);
+    return enable_flicker(chip, 1);
 }
 
 static ssize_t enable_store(struct device *dev, struct device_attribute *attr,
@@ -209,6 +252,14 @@ static ssize_t raw_read(struct file *fp, struct kobject *kobj,
     AMS_MUTEX_LOCK(&chip->lock);
     flicker->data_ready = false;
     read = ams_tsl2521_read_fifo(chip, (uint16_t *)buf, size);
+
+    if (flicker->enabled) {
+        if (read > 0) {
+            ams_tsl2521_fifo_reset(chip);
+        }
+        ams_i2c_modify(chip->client, chip->shadow,
+                       TSL2521_REG_ENABLE, TSL2521_MASK_FDEN, TSL2521_MASK_FDEN);
+    }
     AMS_MUTEX_UNLOCK(&chip->lock);
 
     dev_info(&chip->client->dev, "raw_read: done, read=%d bytes\n", read);
@@ -446,7 +497,7 @@ static void flicker_work_cb(struct work_struct *work)
 {
     struct ams_chip *chip = NULL;
     struct flicker_chip *flicker = NULL;
-    static int8_t report_depth_index = 0;
+    static uint8_t report_depth_index = 0;
     int num_samples = 0;
 
     if (work) {
@@ -464,12 +515,10 @@ static void flicker_work_cb(struct work_struct *work)
     }
     if (flicker->input) {
         report_depth_index++;
-        report_flicker(chip, FIFO_DEPTH, (report_depth_index << 24) | num_samples);
+        report_flicker(chip, FIFO_DEPTH, ((uint32_t)report_depth_index << 24) | num_samples);
         flicker->data_ready = true;
         wake_up_interruptible(&flicker->raw_wait);
         wake_up_interruptible(&chip->fifo_wait);
-        ams_i2c_modify(chip->client, chip->shadow,
-                       TSL2521_REG_ENABLE, TSL2521_MASK_FDEN, TSL2521_MASK_FDEN);
     }
 }
 
@@ -480,6 +529,9 @@ static void flicker_fifo(struct ams_chip *chip, uint8_t *data, int size)
     int num_samples_bytes = num_samples << 1;
 
     if (!flicker->enabled) {
+        return;
+    }
+    if (flicker->data_ready) {
         return;
     }
     if (size >= num_samples_bytes) {

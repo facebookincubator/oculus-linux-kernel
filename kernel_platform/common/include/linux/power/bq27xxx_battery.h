@@ -2,6 +2,7 @@
 #ifndef __LINUX_BQ27X00_BATTERY_H__
 #define __LINUX_BQ27X00_BATTERY_H__
 
+#include <linux/notifier.h>
 #include <linux/power_supply.h>
 
 enum bq27xxx_chip {
@@ -92,7 +93,36 @@ struct bq27xxx_device_info {
 	u8 reg_addr;
 	u16 reg_data;
 	char *mac_buf;
+	struct work_struct comm_fault_work;
+	unsigned int comm_fail_count;
+	/* comm_fail_count snapshot at the last transition. */
+	unsigned int comm_fault_last_count;
+	bool comm_faulted;
+	int comm_fault_err;
+	/* sysfs fault injection. */
+	bool comm_fault_inject;
 };
+
+/* Events passed to a bq27xxx comms-fault notifier callback. */
+#define BQ27XXX_COMM_FAULT_CLEARED	0
+#define BQ27XXX_COMM_FAULT_DETECTED	1
+
+struct bq27xxx_comm_fault_info {
+	const char *name;
+	struct power_supply *psy;
+	int err;
+	/* Threshold on DETECTED, full outage length on CLEARED. */
+	unsigned int consecutive_failures;
+};
+
+/*
+ * Detection only; the charger subscribes and owns the CTIA CRD 6.13 charge-stop
+ * policy. Callbacks run on a workqueue and may sleep, but must not read back the
+ * reporting gauge's power_supply (re-enters this driver's per-device lock), and
+ * must be idempotent (fast flips are coalesced).
+ */
+int bq27xxx_register_comm_fault_notifier(struct notifier_block *nb);
+int bq27xxx_unregister_comm_fault_notifier(struct notifier_block *nb);
 
 void bq27xxx_battery_update(struct bq27xxx_device_info *di);
 int bq27xxx_battery_setup(struct bq27xxx_device_info *di);

@@ -396,6 +396,16 @@ QDF_STATUS wmi_unified_sta_ps_cmd_send(wmi_unified_t wmi_handle,
 	return QDF_STATUS_E_FAILURE;
 }
 
+QDF_STATUS wmi_unified_tm_cmd_send(wmi_unified_t wmi_handle,
+				   struct traffic_monitoring_params *param)
+{
+	if (wmi_handle->ops->send_set_tm_param_cmd)
+		return wmi_handle->ops->send_set_tm_param_cmd(wmi_handle,
+							      param);
+
+	return QDF_STATUS_E_FAILURE;
+}
+
 QDF_STATUS wmi_crash_inject(wmi_unified_t wmi_handle,
 			    struct crash_inject *param)
 {

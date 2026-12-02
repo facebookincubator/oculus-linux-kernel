@@ -16,11 +16,6 @@
         qcom,oem-id = <0x45>;
 };
 
-&adsp_pas {
-        firmware-name = "adsp.mdt", "adsp_dtb.mdt";
-        subdev-firmware-name = "lpai_wm_edbv0_1.mdt", "lpai_am_p1.mdt";
-};
-
 &android_props {
 	product.hardware.sku = "Solvang EVT 1.0.0 NED";
 	hw.deviceid = "EVT_NED";

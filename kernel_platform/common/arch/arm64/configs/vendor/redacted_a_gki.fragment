@@ -8,14 +8,19 @@ CONFIG_BATTERY_BQ27XXX_DT_UPDATES_NVM=y
 # CONFIG_MEMCG_V1 is not set
 # CONFIG_ANDROID_KABI_RESERVE is not set
 CONFIG_ANDROID_NO_OEM_DATA=y
-# graduated kernel thermal mitigation on the skin zone (sys-therm-2).
-# Enable step_wise AND pin the default governor to user_space, so only the skin zone
-# (switched at init by init.meta.mitigations.rc) runs step_wise; without the pin,
-# compiling step_wise flips the Kconfig choice default and ALL zones become step_wise.
-# This must live in the fragment (post_defconfig_fragments -> choice-aware merge_config):
-# the kleaf config dict cannot set a Kconfig 'choice' (verified on-device via /proc/config.gz).
+# graduated kernel thermal mitigation on the skin zone.
+# Compiling step_wise makes it the Kconfig choice default, which is the only way to set a
+# zone's governor at registration: the DT 'thermal-governor' property is not parsed on
+# kernel 6.12. Deliberately unpinned - a CONFIG_THERMAL_DEFAULT_GOV_USER_SPACE pin here
+# would leave every zone on user_space. user_space itself stays compiled via gki_defconfig.
+#
+# Must stay in the fragment (post_defconfig_fragments -> choice-aware merge_config):
+# the kleaf config dict cannot set a Kconfig 'choice'.
 CONFIG_THERMAL_GOV_STEP_WISE=y
-CONFIG_THERMAL_DEFAULT_GOV_USER_SPACE=y
+# Cooling-device residency in /sys/class/thermal/cooling_device*/stats, to measure how
+# long display-skin-virt holds each throttle step. A thermal-core bool, so it only lands
+# in the boot kernel from here - the soc-repo config dict never reaches //common.
+CONFIG_THERMAL_STATISTICS=y
 # Solvang-only need (pca9540 at 0x70 fronting the two bq27546 gauges), but this is
 # the only vendor fragment wired into //common:kernel_aarch64, which both redacted_a and
 # solvang use as base_kernel. solvang_gki.fragment has no consumer.

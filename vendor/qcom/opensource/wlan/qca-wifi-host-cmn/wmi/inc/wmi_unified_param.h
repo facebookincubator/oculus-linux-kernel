@@ -5444,6 +5444,8 @@ typedef enum {
 #ifdef WLAN_CHIPSET_STATS
 	wmi_service_chipset_logging_support,
 #endif
+	wmi_service_self_mld_roam_between_dbs_and_hbs,
+	wmi_service_vdev_traffic_monitoring,
 	wmi_services_max,
 } wmi_conv_service_ids;
 #define WMI_SERVICE_UNAVAILABLE 0xFFFF

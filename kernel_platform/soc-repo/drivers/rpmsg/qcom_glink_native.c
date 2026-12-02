@@ -25,6 +25,7 @@
 #include <linux/suspend.h>
 #include <linux/termios.h>
 #include <linux/ipc_logging.h>
+#include <linux/wakeup_reason.h>
 
 #include "drivers/rpmsg/rpmsg_internal.h"
 #include "qcom_glink_native.h"
@@ -1643,6 +1644,7 @@ void qcom_glink_native_rx(struct qcom_glink *glink)
 		dev_dbg(glink->dev, "%s: wakeup\n", __func__);
 		glink_resume_pkt = true;
 		should_wake = false;
+		log_abnormal_wakeup_reason("glink:%s", dev_name(glink->dev));
 		pm_system_wakeup();
 	}
 	/* To wakeup any blocking writers */

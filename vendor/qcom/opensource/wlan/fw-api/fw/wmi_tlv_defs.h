@@ -1458,6 +1458,7 @@ typedef enum {
     WMITLV_TAG_STRUC_wmi_caldb_update_event_fixed_param,
     WMITLV_TAG_STRUC_wmi_get_chipset_logging_stats_cmd_fixed_param,
     WMITLV_TAG_STRUC_wmi_get_chipset_logging_stats_event_fixed_param,
+    WMITLV_TAG_STRUC_wmi_vdev_traffic_monitoring_cmd_fixed_param = 0x50A,
     WMITLV_TAG_STRUC_wmi_athdiag_read_write_cmd_fixed_param = 0x5C5,
     WMITLV_TAG_STRUC_wmi_athdiag_read_write_event_fixed_param,
 } WMITLV_TAG_ID;
@@ -2018,6 +2019,7 @@ typedef enum {
     OP(WMI_WLAN_MODE_REQ_CMDID) \
     OP(WMI_CALDB_DOWNLOAD_CMDID) \
     OP(WMI_GET_CHIPSET_LOGGING_STATS_CMDID) \
+    OP(WMI_VDEV_TRAFFIC_MONITORING_CMDID) \
     OP(WMI_ATHDIAG_READ_WRITE_CMDID) \
     /* add new CMD_LIST elements above this line */
 
@@ -5706,6 +5708,11 @@ WMITLV_CREATE_PARAM_STRUC(WMI_WLAN_MODE_REQ_CMDID);
     WMITLV_ELEM(id,op,buf,len,WMITLV_TAG_STRUC_wmi_caldb_download_cmd_fixed_param, wmi_caldb_download_cmd_fixed_param, fixed_param, WMITLV_SIZE_FIX)\
     WMITLV_ELEM(id,op,buf,len,WMITLV_TAG_ARRAY_BYTE, A_UINT8, data, WMITLV_SIZE_VAR)
 WMITLV_CREATE_PARAM_STRUC(WMI_CALDB_DOWNLOAD_CMDID);
+
+/* vdev traffic monitoring request cmd */
+#define WMITLV_TABLE_WMI_VDEV_TRAFFIC_MONITORING_CMDID(id,op,buf,len) \
+    WMITLV_ELEM(id,op,buf,len, WMITLV_TAG_STRUC_wmi_vdev_traffic_monitoring_cmd_fixed_param, wmi_vdev_traffic_monitoring_cmd_fixed_param, fixed_param, WMITLV_SIZE_FIX)
+WMITLV_CREATE_PARAM_STRUC(WMI_VDEV_TRAFFIC_MONITORING_CMDID);
 
 /************************** TLV definitions of WMI events *******************************/
 

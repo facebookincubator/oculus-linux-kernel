@@ -11,6 +11,7 @@
 #include <linux/spi/spi.h>
 #include <linux/suspend.h>
 #include <linux/of_gpio.h>
+#include <linux/delay.h>
 
 #define SET_AP_AWAKE_MODE 1 // On active low pin, this will set the pin low
 #define SET_AP_SLEEP_MODE 0 // On active low pin, this will set the pin high
@@ -34,6 +35,26 @@ unsigned int sdl_ipc_debug_desync_ms;
 module_param(sdl_ipc_debug_desync_ms, uint, 0644);
 MODULE_PARM_DESC(sdl_ipc_debug_desync_ms,
 	"Debug: floor (in ms) reported by the ms_in_desync sysfs node. 0 = report the real value.");
+
+/*
+ * RBP pacing. Exposed rather than fixed because the right values depend on how
+ * fast the receiver's writer thread drains, which in turn depends on what the
+ * frames are being written to. Both at 0 clocks frames back to back.
+ */
+unsigned int sdl_ipc_rbp_turnaround_us;
+module_param(sdl_ipc_rbp_turnaround_us, uint, 0644);
+MODULE_PARM_DESC(sdl_ipc_rbp_turnaround_us,
+	"RBP: idle gap inserted after every frame, in us. 0 = none.");
+
+unsigned int sdl_ipc_rbp_credit_low = 2;
+module_param(sdl_ipc_rbp_credit_low, uint, 0644);
+MODULE_PARM_DESC(sdl_ipc_rbp_credit_low,
+	"RBP: receiver credit at or below which the controller backs off.");
+
+unsigned int sdl_ipc_rbp_credit_sleep_us = 40000;
+module_param(sdl_ipc_rbp_credit_sleep_us, uint, 0644);
+MODULE_PARM_DESC(sdl_ipc_rbp_credit_sleep_us,
+	"RBP: how long to back off for when credit is low, in us.");
 
 int sdl_ipc_crc_algorithm = CRC16_CCITT;
 module_param(sdl_ipc_crc_algorithm, int, 0644);
@@ -85,6 +106,593 @@ static int setup_desync_attr(struct sdl_ipc_instance *sdl_instance)
 	if (ret)
 		dev_err(&sdl_instance->spi->dev,
 			"%s: failed to create ms_in_desync sysfs file; ret=%d\n",
+			__func__, ret);
+
+	return ret;
+}
+
+static ssize_t rbp_sysfs_read(struct kobject *kobj,
+			      struct kobj_attribute *attr,
+			      char *buf)
+{
+	struct sdl_ipc_instance *sdl_instance =
+		container_of(attr, struct sdl_ipc_instance, rbp_attr);
+
+	return sprintf(buf, "%u\n", sdl_instance->datalink.rbp ? 1 : 0);
+}
+
+static ssize_t rbp_sysfs_write(struct kobject *kobj,
+			       struct kobj_attribute *attr,
+			       const char *buf,
+			       size_t count)
+{
+	struct sdl_ipc_instance *sdl_instance =
+		container_of(attr, struct sdl_ipc_instance, rbp_attr);
+	struct sdl_ipc_datalink *dl = &sdl_instance->datalink;
+	unsigned int mode;
+	int ret;
+
+	/* 0 = release, 1 = stream to flash, 2 = throughput measurement. */
+	ret = kstrtouint(buf, 0, &mode);
+	if (ret)
+		return ret;
+	if (mode > 2)
+		return -EINVAL;
+
+	mutex_lock(&sdl_instance->rbp_sysfs_lock);
+	if (mode) {
+		ret = sdl_ipc_datalink_rbp_enter(dl, mode == 2);
+	} else {
+		int stream_ret = 0;
+
+		/*
+		 * Production RBP carries image bytes only. The loader knows the total
+		 * size from the SMP open request and returns the bus after the data
+		 * frame that reaches it. Drain the asynchronous queue, send a staged
+		 * tail as an ordinary frame, then leave locally. SMP reports the final
+		 * committed offset and performs read-back verification.
+		 *
+		 * Bench mode has no SMP size, so it retains END solely as a diagnostic
+		 * escape hatch.
+		 */
+		if (dl->rbp) {
+			struct rbp_status last;
+			bool have_last = false;
+
+			/*
+			 * Everything queued has to reach the wire before the tail,
+			 * or the receiver commits out of order.
+			 */
+			int drain_ret = sdl_ipc_datalink_rbp_drain(dl, &last,
+								   &have_last);
+
+			if (drain_ret) {
+				dev_warn(&sdl_instance->spi->dev,
+					 "%s: drain failed; ret=%d\n",
+					 __func__, drain_ret);
+				stream_ret = drain_ret;
+			} else if (have_last) {
+				dl->rbp_committed_off = last.committed_off;
+				if (last.err != RBP_ERR_NONE)
+					stream_ret = -EIO;
+			}
+
+			if (!stream_ret && (dl->rbp_stage_len || dl->rbp_bench)) {
+				u16 tail_len = dl->rbp_stage_len;
+				u8 flags = dl->rbp_bench ? RBP_FLAG_END : 0;
+				int send_ret = sdl_ipc_datalink_rbp_send(dl,
+								 dl->rbp_stage,
+								 tail_len,
+								 dl->rbp_offset,
+								 dl->rbp_seq,
+								 flags,
+								 NULL);
+
+				if (send_ret) {
+					dev_warn(&sdl_instance->spi->dev,
+						 "%s: tail frame failed; ret=%d\n",
+						 __func__, send_ret);
+					stream_ret = send_ret;
+				} else {
+					dl->rbp_offset += tail_len;
+					dl->rbp_seq++;
+					dl->rbp_stage_len = 0;
+				}
+			}
+		}
+
+		ret = sdl_ipc_datalink_rbp_exit(dl);
+
+		/*
+		 * The bus comes back either way -- that part is not conditional
+		 * on the stream having worked -- but a caller told the release
+		 * succeeded would take it as the image having landed.
+		 */
+		if (!ret || ret == -EALREADY)
+			ret = stream_ret;
+	}
+
+	/*
+	 * Asking for a state we are already in is not an error from userspace's
+	 * point of view -- the bus ends up where the caller wanted it.
+	 */
+	if (ret && ret != -EALREADY)
+		goto out;
+
+	ret = count;
+out:
+	mutex_unlock(&sdl_instance->rbp_sysfs_lock);
+	return ret;
+}
+
+/*
+ * Where the next RBP frame will claim to start.
+ *
+ * The SMP prelude runs over SDL first and leaves img_mgmt holding an upload
+ * offset; the receiver arms from that offset, so the sender has to agree or the
+ * very first frame fails the ordering check. Userspace writes the "off" it got
+ * back from the last SMP upload response here before streaming. Reading it back
+ * after a failure gives the committed offset to rewind to.
+ */
+static ssize_t rbp_offset_sysfs_read(struct kobject *kobj,
+				     struct kobj_attribute *attr,
+				     char *buf)
+{
+	struct sdl_ipc_instance *sdl_instance =
+		container_of(attr, struct sdl_ipc_instance, rbp_offset_attr);
+
+	return sprintf(buf, "%u\n", sdl_instance->datalink.rbp_offset);
+}
+
+static ssize_t rbp_offset_sysfs_write(struct kobject *kobj,
+				      struct kobj_attribute *attr,
+				      const char *buf,
+				      size_t count)
+{
+	struct sdl_ipc_instance *sdl_instance =
+		container_of(attr, struct sdl_ipc_instance, rbp_offset_attr);
+	u32 offset;
+	int ret;
+
+	ret = kstrtou32(buf, 0, &offset);
+	if (ret)
+		return ret;
+
+	mutex_lock(&sdl_instance->rbp_sysfs_lock);
+	rt_mutex_lock(&sdl_instance->datalink.lock);
+	sdl_instance->datalink.rbp_offset = offset;
+	/*
+	 * The seek is the caller's statement of where the receiver already is,
+	 * taken from the SMP prelude. Until a status word says otherwise, this
+	 * is the only confirmed position, so a pass that gets no reply rewinds
+	 * to here rather than to a count of what was queued.
+	 */
+	sdl_instance->datalink.rbp_committed_off = offset;
+	/*
+	 * Anything half-staged belongs to the old position. Keeping it would
+	 * splice bytes from before the seek onto the frame sent after it.
+	 */
+	sdl_instance->datalink.rbp_stage_len = 0;
+	rt_mutex_unlock(&sdl_instance->datalink.lock);
+	mutex_unlock(&sdl_instance->rbp_sysfs_lock);
+
+	return count;
+}
+
+#if IS_ENABLED(CONFIG_SDL_IPC_PKT_STATS)
+/*
+ * Where the time between frames actually goes. The bus is idle in that window
+ * so an analyzer sees nothing; these are the send path's own stages, summed
+ * over the stream and reported per frame.
+ */
+static ssize_t rbp_stats_sysfs_read(struct kobject *kobj,
+				    struct kobj_attribute *attr,
+				    char *buf)
+{
+	struct sdl_ipc_instance *sdl_instance =
+		container_of(attr, struct sdl_ipc_instance, rbp_stats_attr);
+	struct sdl_ipc_datalink *dl = &sdl_instance->datalink;
+	u32 frames = dl->rbp_seq ? dl->rbp_seq : 1;
+
+	return sprintf(buf,
+		       "frames        %u\n"
+		       "stage_us      %llu total %llu per_frame\n"
+		       "copy_us       %llu total %llu per_frame\n"
+		       "crc_us        %llu total %llu per_frame\n"
+		       "spi_sync_us   %llu total %llu per_frame\n"
+		       "wait_wire_us  %llu total %llu per_frame\n"
+		       "write_us      %llu total %llu per_frame\n"
+		       "unaccounted_us %lld total\n",
+		       dl->rbp_seq,
+		       dl->rbp_ns_stage / 1000, dl->rbp_ns_stage / 1000 / frames,
+		       dl->rbp_ns_copy / 1000, dl->rbp_ns_copy / 1000 / frames,
+		       dl->rbp_ns_crc / 1000, dl->rbp_ns_crc / 1000 / frames,
+		       dl->rbp_ns_spi / 1000, dl->rbp_ns_spi / 1000 / frames,
+		       dl->rbp_ns_wait / 1000, dl->rbp_ns_wait / 1000 / frames,
+		       dl->rbp_ns_write / 1000, dl->rbp_ns_write / 1000 / frames,
+		       (long long)(dl->rbp_ns_write - dl->rbp_ns_stage -
+				   dl->rbp_ns_copy - dl->rbp_ns_crc -
+				   dl->rbp_ns_spi - dl->rbp_ns_wait) / 1000);
+}
+#endif /* CONFIG_SDL_IPC_PKT_STATS */
+
+#if IS_ENABLED(CONFIG_SDL_IPC_PKT_STATS)
+static int setup_rbp_stats_attr(struct sdl_ipc_instance *sdl_instance)
+{
+	int ret;
+
+	if (!sdl_instance->status_in_kobject)
+		return 0;
+
+	sdl_instance->rbp_stats_attr.attr.name = "rbp_stats";
+	sdl_instance->rbp_stats_attr.attr.mode = S_IRUGO;
+	sdl_instance->rbp_stats_attr.show = rbp_stats_sysfs_read;
+	sdl_instance->rbp_stats_attr.store = NULL;
+	sysfs_attr_init(&sdl_instance->rbp_stats_attr.attr);
+
+	ret = sysfs_create_file(sdl_instance->status_in_kobject,
+				&sdl_instance->rbp_stats_attr.attr);
+	if (ret)
+		dev_err(&sdl_instance->spi->dev,
+			"%s: failed to create rbp_stats sysfs file; ret=%d\n",
+			__func__, ret);
+
+	return ret;
+}
+#else
+static int setup_rbp_stats_attr(struct sdl_ipc_instance *sdl_instance)
+{
+	return 0;
+}
+#endif /* CONFIG_SDL_IPC_PKT_STATS */
+
+
+#if IS_ENABLED(CONFIG_SDL_IPC_PKT_STATS)
+/*
+ * Per-packet timing for the ordinary SDL path. Writing anything zeroes the
+ * counters, so a measurement can be scoped to one known window of traffic.
+ *
+ * wire_us is what 256 bytes actually cost at the configured bus clock; every
+ * other line is time the packet spends off the wire.
+ */
+static ssize_t sdl_pkt_stats_sysfs_read(struct kobject *kobj,
+					struct kobj_attribute *attr,
+					char *buf)
+{
+	struct sdl_ipc_instance *sdl_instance =
+		container_of(attr, struct sdl_ipc_instance, sdl_pkt_stats_attr);
+	struct sdl_ipc_datalink *dl = &sdl_instance->datalink;
+	u32 pkts = dl->pkt_count ? dl->pkt_count : 1;
+	u32 wakes = dl->pkt_wake_count ? dl->pkt_wake_count : 1;
+	u32 gpios = dl->pkt_gpio_count ? dl->pkt_gpio_count : 1;
+	u32 hs = dl->pkt_handshake_count ? dl->pkt_handshake_count : 1;
+	u32 mtu = dl->mtu > 0 ? dl->mtu : dl->local_mtu;
+	u32 hz = sdl_instance->spi->max_speed_hz;
+	u64 wire_ns = hz ? div_u64((u64)mtu * 8 * NSEC_PER_SEC, hz) : 0;
+
+	return sprintf(buf,
+		       "packets        %u\n"
+		       "mtu            %u bytes @ %u Hz\n"
+		       "wire_us        %llu per_packet\n"
+		       "alert_us       %llu total %llu per_packet %llu max\n"
+		       "handshake_us   %llu total %llu per_req %llu max (%u reqs)\n"
+		       "irq_to_tx_us   %llu total %llu per_packet\n"
+		       "spi_us         %llu total %llu per_packet\n"
+		       "cb_to_rx_us    %llu total %llu per_packet %llu max\n"
+		       "rx_us          %llu total %llu per_packet %llu max\n"
+		       "wake_us        %llu total %llu per_wake %llu max (%u wakes)\n"
+		       "gpio_us        %llu total %llu per_set (%u sets)\n",
+		       dl->pkt_count,
+		       mtu, hz,
+		       wire_ns / 1000,
+		       dl->pkt_ns_alert / 1000, dl->pkt_ns_alert / 1000 / pkts,
+		       dl->pkt_ns_alert_max / 1000,
+		       dl->pkt_ns_handshake / 1000,
+		       dl->pkt_ns_handshake / 1000 / hs, dl->pkt_ns_handshake_max / 1000,
+		       dl->pkt_handshake_count,
+		       dl->pkt_ns_irq_to_tx / 1000, dl->pkt_ns_irq_to_tx / 1000 / pkts,
+		       dl->pkt_ns_spi / 1000, dl->pkt_ns_spi / 1000 / pkts,
+		       dl->pkt_ns_cb_to_rx / 1000, dl->pkt_ns_cb_to_rx / 1000 / pkts,
+		       dl->pkt_ns_cb_to_rx_max / 1000,
+		       dl->pkt_ns_rx / 1000, dl->pkt_ns_rx / 1000 / pkts,
+		       dl->pkt_ns_rx_max / 1000,
+		       dl->pkt_ns_wake / 1000, dl->pkt_ns_wake / 1000 / wakes,
+		       dl->pkt_ns_wake_max / 1000, dl->pkt_wake_count,
+		       dl->pkt_ns_gpio / 1000, dl->pkt_ns_gpio / 1000 / gpios,
+		       dl->pkt_gpio_count);
+}
+#endif /* CONFIG_SDL_IPC_PKT_STATS */
+
+#if IS_ENABLED(CONFIG_SDL_IPC_PKT_STATS)
+static ssize_t sdl_pkt_stats_sysfs_write(struct kobject *kobj,
+					 struct kobj_attribute *attr,
+					 const char *buf,
+					 size_t count)
+{
+	struct sdl_ipc_instance *sdl_instance =
+		container_of(attr, struct sdl_ipc_instance, sdl_pkt_stats_attr);
+
+	sdl_ipc_datalink_stats_reset(&sdl_instance->datalink);
+
+	return count;
+}
+#endif /* CONFIG_SDL_IPC_PKT_STATS */
+
+
+#if IS_ENABLED(CONFIG_SDL_IPC_PKT_STATS)
+/* Same directory and the same board caveat as setup_desync_attr(). */
+static int setup_sdl_pkt_stats_attr(struct sdl_ipc_instance *sdl_instance)
+{
+	int ret;
+
+	if (!sdl_instance->status_in_kobject)
+		return 0;
+
+	sdl_instance->sdl_pkt_stats_attr.attr.name = "sdl_pkt_stats";
+	sdl_instance->sdl_pkt_stats_attr.attr.mode = S_IRUGO | S_IWUSR;
+	sdl_instance->sdl_pkt_stats_attr.show = sdl_pkt_stats_sysfs_read;
+	sdl_instance->sdl_pkt_stats_attr.store = sdl_pkt_stats_sysfs_write;
+	sysfs_attr_init(&sdl_instance->sdl_pkt_stats_attr.attr);
+
+	ret = sysfs_create_file(sdl_instance->status_in_kobject,
+				&sdl_instance->sdl_pkt_stats_attr.attr);
+	if (ret)
+		dev_err(&sdl_instance->spi->dev,
+			"%s: failed to create sdl_pkt_stats sysfs file; ret=%d\n",
+			__func__, ret);
+
+	return ret;
+}
+#else
+static int setup_sdl_pkt_stats_attr(struct sdl_ipc_instance *sdl_instance)
+{
+	return 0;
+}
+#endif /* CONFIG_SDL_IPC_PKT_STATS */
+
+
+/* Same directory and the same board caveat as setup_desync_attr(). */
+static int setup_rbp_offset_attr(struct sdl_ipc_instance *sdl_instance)
+{
+	int ret;
+
+	if (!sdl_instance->status_in_kobject)
+		return 0;
+
+	sdl_instance->rbp_offset_attr.attr.name = "rbp_offset";
+	sdl_instance->rbp_offset_attr.attr.mode = S_IRUGO | S_IWUSR;
+	sdl_instance->rbp_offset_attr.show = rbp_offset_sysfs_read;
+	sdl_instance->rbp_offset_attr.store = rbp_offset_sysfs_write;
+	sysfs_attr_init(&sdl_instance->rbp_offset_attr.attr);
+
+	ret = sysfs_create_file(sdl_instance->status_in_kobject,
+				&sdl_instance->rbp_offset_attr.attr);
+	if (ret)
+		dev_err(&sdl_instance->spi->dev,
+			"%s: failed to create rbp_offset sysfs file; ret=%d\n",
+			__func__, ret);
+
+	return ret;
+}
+
+/*
+ * Streaming endpoint. Userspace writes the image straight through:
+ *
+ *	echo 1 > rbp && cat image.bin > rbp_data && echo 0 > rbp
+ *
+ * The kernel hands us the write in chunks, which we reassemble into fixed
+ * RBP_PAYLOAD_SIZE frames -- the receiver's DMA is armed for exactly one frame
+ * size, so short frames are only legal at end of stream. A partial tail is held
+ * back until the writer closes rather than being clocked out early.
+ */
+/*
+ * Give up on everything still queued after an error.
+ *
+ * The status that reports a bad frame is already a couple of frames old, so by
+ * the time we see it the pipeline holds frames carrying offsets from before the
+ * rewind. Left in flight they arrive next, fail the receiver's ordering check,
+ * and rewind us to the same place again -- the offset ping-pongs and the stream
+ * never advances. Waiting for them here means the caller resumes from
+ * committed_off with an empty pipe.
+ */
+static void rbp_abandon_inflight(struct sdl_ipc_datalink *datalink)
+{
+	struct rbp_status last;
+	bool have_last = false;
+
+	(void)sdl_ipc_datalink_rbp_drain(datalink, &last, &have_last);
+	datalink->rbp_stage_len = 0;
+
+	/* Freshest word on where the receiver actually is. */
+	if (have_last)
+		datalink->rbp_committed_off = last.committed_off;
+
+	/*
+	 * Back to the last position the receiver confirmed. Leaving rbp_offset
+	 * where the queue counter reached would report those frames as
+	 * delivered: a receiver that never armed answers nothing, every pass
+	 * would look like progress, and the caller would stream the whole image
+	 * into a dark bus and call it a success.
+	 */
+	datalink->rbp_offset = datalink->rbp_committed_off;
+}
+
+static ssize_t rbp_data_write(struct file *filp,
+			      struct kobject *kobj,
+			      struct bin_attribute *attr,
+			      char *buf,
+			      loff_t off,
+			      size_t count)
+{
+	struct sdl_ipc_instance *sdl_instance = attr->private;
+	struct sdl_ipc_datalink *datalink = &sdl_instance->datalink;
+	struct rbp_status status;
+#if IS_ENABLED(CONFIG_SDL_IPC_PKT_STATS)
+	u64 write_t0 = ktime_get_ns();
+	u64 stage_t0;
+#endif /* CONFIG_SDL_IPC_PKT_STATS */
+	size_t done = 0;
+	bool status_valid;
+	ssize_t ret;
+
+	mutex_lock(&sdl_instance->rbp_sysfs_lock);
+	if (atomic_read(&datalink->rbp_aborting)) {
+		ret = -ECONNRESET;
+		goto out;
+	}
+	if (!datalink->rbp) {
+		ret = -EPERM;
+		goto out;
+	}
+
+	while (done < count) {
+		size_t space = RBP_PAYLOAD_SIZE - datalink->rbp_stage_len;
+		size_t chunk = min_t(size_t, space, count - done);
+
+#if IS_ENABLED(CONFIG_SDL_IPC_PKT_STATS)
+		stage_t0 = ktime_get_ns();
+#endif /* CONFIG_SDL_IPC_PKT_STATS */
+		memcpy(datalink->rbp_stage + datalink->rbp_stage_len,
+		       buf + done, chunk);
+#if IS_ENABLED(CONFIG_SDL_IPC_PKT_STATS)
+		datalink->rbp_ns_stage += ktime_get_ns() - stage_t0;
+#endif /* CONFIG_SDL_IPC_PKT_STATS */
+		datalink->rbp_stage_len += chunk;
+		done += chunk;
+
+		/*
+		 * Only a full payload goes out mid-stream: the receiver arms its
+		 * DMA for exactly one frame size. A short remainder stays staged
+		 * until writing 0 to "rbp" sends it as the terminal data frame.
+		 */
+		if (datalink->rbp_stage_len < RBP_PAYLOAD_SIZE)
+			break;
+
+		ret = sdl_ipc_datalink_rbp_send_async(datalink,
+						      datalink->rbp_stage,
+						      RBP_PAYLOAD_SIZE,
+						      datalink->rbp_offset,
+						      datalink->rbp_seq,
+						      &status,
+						      &status_valid);
+		if (ret)
+			goto out;
+
+		datalink->rbp_offset += RBP_PAYLOAD_SIZE;
+		datalink->rbp_seq++;
+		datalink->rbp_stage_len = 0;
+
+		/*
+		 * Nothing came back for the first frames of a stream: the slot
+		 * they reused had never carried one.
+		 */
+		if (!status_valid)
+			continue;
+
+		if (status.magic != RBP_STATUS_MAGIC) {
+			dev_err(&sdl_instance->spi->dev,
+				"%s: bad status magic 0x%08x\n",
+				__func__, status.magic);
+			rbp_abandon_inflight(datalink);
+			ret = -EPROTO;
+			goto out;
+		}
+
+		/* A status that passed the magic check is the receiver talking. */
+		datalink->rbp_committed_off = status.committed_off;
+
+		if (status.err != RBP_ERR_NONE) {
+			/*
+			 * Go-back-N: every status carries an absolute committed
+			 * offset, so recovery is just rewinding to it.
+			 */
+			dev_warn(&sdl_instance->spi->dev,
+				 "%s: receiver err=%u credit=%u, rewinding %u -> %u\n",
+				 __func__, status.err, status.credit_frames,
+				 datalink->rbp_offset, status.committed_off);
+			rbp_abandon_inflight(datalink);
+			ret = -EIO;
+			goto out;
+		}
+
+		/*
+		 * Pace on the receiver's ring occupancy. The status we just read
+		 * describes the frame *before* this one, so reacting at the last
+		 * free slot is always a frame too late and the ring has already
+		 * overrun. Backing off once it is half full leaves the writer
+		 * thread room to be scheduled against a controller that is
+		 * otherwise clocking frames back to back.
+		 */
+		if (status.credit_frames <= sdl_ipc_rbp_credit_low)
+			usleep_range(sdl_ipc_rbp_credit_sleep_us,
+				     sdl_ipc_rbp_credit_sleep_us * 2);
+		else if (sdl_ipc_rbp_turnaround_us)
+			/*
+			 * Turnaround gap. The receiver re-arms from the
+			 * completion callback, and CS deasserting does not mean
+			 * that has finished -- clocking the next frame too early
+			 * finds the peripheral unarmed and reads back a zeroed
+			 * status. A descriptor ring on the peripheral would
+			 * remove the re-arm, and with it the need for any gap
+			 * here.
+			 */
+			usleep_range(sdl_ipc_rbp_turnaround_us,
+				     sdl_ipc_rbp_turnaround_us * 2);
+	}
+
+#if IS_ENABLED(CONFIG_SDL_IPC_PKT_STATS)
+	datalink->rbp_ns_write += ktime_get_ns() - write_t0;
+#endif /* CONFIG_SDL_IPC_PKT_STATS */
+
+	ret = done ? done : -EAGAIN;
+out:
+	mutex_unlock(&sdl_instance->rbp_sysfs_lock);
+	return ret;
+}
+
+static int setup_rbp_data_attr(struct sdl_ipc_instance *sdl_instance)
+{
+	int ret;
+
+	if (!sdl_instance->status_in_kobject)
+		return 0;
+
+	sysfs_bin_attr_init(&sdl_instance->rbp_data_attr);
+	sdl_instance->rbp_data_attr.attr.name = "rbp_data";
+	sdl_instance->rbp_data_attr.attr.mode = S_IWUSR;
+	sdl_instance->rbp_data_attr.size = 0;
+	sdl_instance->rbp_data_attr.write = rbp_data_write;
+	sdl_instance->rbp_data_attr.private = sdl_instance;
+
+	ret = sysfs_create_bin_file(sdl_instance->status_in_kobject,
+				    &sdl_instance->rbp_data_attr);
+	if (ret)
+		dev_err(&sdl_instance->spi->dev,
+			"%s: failed to create rbp_data sysfs file; ret=%d\n",
+			__func__, ret);
+
+	return ret;
+}
+
+/* Same directory and the same board caveat as setup_desync_attr(). */
+static int setup_rbp_attr(struct sdl_ipc_instance *sdl_instance)
+{
+	int ret;
+
+	if (!sdl_instance->status_in_kobject)
+		return 0;
+
+	sdl_instance->rbp_attr.attr.name = "rbp";
+	sdl_instance->rbp_attr.attr.mode = S_IRUGO | S_IWUSR;
+	sdl_instance->rbp_attr.show = rbp_sysfs_read;
+	sdl_instance->rbp_attr.store = rbp_sysfs_write;
+	sysfs_attr_init(&sdl_instance->rbp_attr.attr);
+
+	ret = sysfs_create_file(sdl_instance->status_in_kobject,
+				&sdl_instance->rbp_attr.attr);
+	if (ret)
+		dev_err(&sdl_instance->spi->dev,
+			"%s: failed to create rbp sysfs file; ret=%d\n",
 			__func__, ret);
 
 	return ret;
@@ -245,6 +853,8 @@ static int sdl_ipc_probe(struct spi_device *spi)
 	struct sdl_ipc_instance *sdl_instance;
 	struct device_node *of_node;
 	const char *devname = NULL;
+	char *activity_ws_name;
+	char *wake_ws_name;
 	int ret;
 
 	dev_dbg(&spi->dev, "%s\n", __func__);
@@ -259,6 +869,7 @@ static int sdl_ipc_probe(struct spi_device *spi)
 	}
 	sdl_instance->spi = spi;
 	spi_set_drvdata(spi, sdl_instance);
+	mutex_init(&sdl_instance->rbp_sysfs_lock);
 
 	of_node = sdl_instance->spi->dev.of_node;
 	if (!of_node) {
@@ -279,15 +890,34 @@ static int sdl_ipc_probe(struct spi_device *spi)
 	}
 
 	spin_lock_init(&sdl_instance->pm_ws_lock);
+	sdl_ipc_wake_init(sdl_instance);
 	/*
-	 * register a wakeup source for the sdl instance
+	 * Keep ordinary SDL work separate from a request-ready interrupt that
+	 * wakes the AP. This makes kernel wakeup-source reports distinguish a
+	 * suspend collision from a physical SDL wake.
 	 */
-	sdl_instance->ws = wakeup_source_register(NULL,
-						  dev_name(&spi->dev));
-	if (!sdl_instance->ws) {
+	activity_ws_name = devm_kasprintf(&spi->dev, GFP_KERNEL, "%s_activity",
+					 dev_name(&spi->dev));
+	wake_ws_name = devm_kasprintf(&spi->dev, GFP_KERNEL, "%s_wake",
+				     dev_name(&spi->dev));
+	if (!activity_ws_name || !wake_ws_name)
+		return -ENOMEM;
+
+	sdl_instance->activity_ws = wakeup_source_register(NULL,
+							activity_ws_name);
+	if (!sdl_instance->activity_ws) {
 		dev_err(&spi->dev,
-			"%s: failed to register wakeup source\n",
+			"%s: failed to register activity wakeup source\n",
 			__func__);
+		return -EEXIST;
+	}
+
+	sdl_instance->wake_ws = wakeup_source_register(NULL, wake_ws_name);
+	if (!sdl_instance->wake_ws) {
+		dev_err(&spi->dev,
+			"%s: failed to register physical wakeup source\n",
+			__func__);
+		wakeup_source_unregister(sdl_instance->activity_ws);
 		return -EEXIST;
 	}
 
@@ -316,6 +946,40 @@ static int sdl_ipc_probe(struct spi_device *spi)
 			"%s: failed to export ms_in_desync; ret=%d\n",
 			__func__, ret);
 	}
+
+	/* Not fatal either: without it the bus simply never goes to RBP. */
+	ret = setup_rbp_attr(sdl_instance);
+	if (ret) {
+		dev_err(&spi->dev,
+			"%s: failed to export rbp; ret=%d\n",
+			__func__, ret);
+	}
+
+	ret = setup_rbp_data_attr(sdl_instance);
+	if (ret) {
+		dev_err(&spi->dev,
+			"%s: failed to export rbp_data; ret=%d\n",
+			__func__, ret);
+	}
+
+	ret = setup_rbp_stats_attr(sdl_instance);
+	if (ret)
+		dev_err(&sdl_instance->spi->dev,
+			"%s: failed to export rbp_stats; ret=%d\n",
+			__func__, ret);
+
+	ret = setup_rbp_offset_attr(sdl_instance);
+	if (ret) {
+		dev_err(&spi->dev,
+			"%s: failed to export rbp_offset; ret=%d\n",
+			__func__, ret);
+	}
+
+	ret = setup_sdl_pkt_stats_attr(sdl_instance);
+	if (ret)
+		dev_err(&spi->dev,
+			"%s: failed to export sdl_pkt_stats; ret=%d\n",
+			__func__, ret);
 
 	/* determine how many sessions we will be supporting */
 	ret = sdl_ipc_session_get_count_from_of(sdl_instance,
@@ -372,6 +1036,10 @@ static int sdl_ipc_probe(struct spi_device *spi)
 		goto err_wakeup;
 	}
 
+	ret = sdl_ipc_wake_sysfs_init(sdl_instance);
+	if (ret)
+		goto err;
+
 	/* now let's kick things off */
 	ret = sdl_ipc_datalink_run(&sdl_instance->datalink);
 	if (ret) {
@@ -386,7 +1054,9 @@ err:
 	if (sdl_ipc_transport_cleanup(&sdl_instance->transport))
 		dev_warn(&spi->dev, "%s: transport cleanup failed\n", __func__);
 err_wakeup:
-	wakeup_source_unregister(sdl_instance->ws);
+	sdl_ipc_wake_cleanup(sdl_instance);
+	wakeup_source_unregister(sdl_instance->wake_ws);
+	wakeup_source_unregister(sdl_instance->activity_ws);
 	free_cop_status_irq(sdl_instance);
 	put_cop_kobject(sdl_instance);
 	return ret;
@@ -406,13 +1076,17 @@ static void sdl_ipc_remove(struct spi_device *spi)
 	if (sdl_ipc_transport_cleanup(&sdl_instance->transport))
 		dev_warn(&spi->dev, "%s: transport cleanup failed\n", __func__);
 
+	sdl_ipc_wake_sysfs_remove(sdl_instance);
+
 	if (sdl_ipc_session_cleanup(sdl_instance))
 		dev_warn(&spi->dev, "%s: sessions cleanup failed\n", __func__);
 
 	/* must be called after sdl_ipc_session_cleanup() */
 	put_cop_kobject(sdl_instance);
 
-	wakeup_source_unregister(sdl_instance->ws);
+	sdl_ipc_wake_cleanup(sdl_instance);
+	wakeup_source_unregister(sdl_instance->wake_ws);
+	wakeup_source_unregister(sdl_instance->activity_ws);
 }
 
 static void sdl_ipc_shutdown(struct spi_device *spi)
@@ -459,6 +1133,7 @@ static int sdl_ipc_pm_suspend(struct device *dev)
 	}
 
   gpiod_set_value(sdl_instance->gpio_soc_status_out_cop, SET_AP_SLEEP_MODE);
+	sdl_ipc_wake_suspend_complete(sdl_instance);
 	return 0;
 }
 
@@ -506,7 +1181,7 @@ void sdl_ipc_pm_stay_awake(struct sdl_ipc_instance *sdl)
 	}
 
 	if (sdl->pm_ws_refcount == 0)
-		__pm_stay_awake(sdl->ws);
+		__pm_stay_awake(sdl->activity_ws);
 
 	++sdl->pm_ws_refcount;
 
@@ -532,7 +1207,7 @@ void sdl_ipc_pm_relax(struct sdl_ipc_instance *sdl)
 	}
 
 	if (sdl->pm_ws_refcount == 1)
-		__pm_relax(sdl->ws);
+		__pm_relax(sdl->activity_ws);
 
 	/* detect mismatched stay_awake()/relax() usage */
 	if (unlikely(sdl->pm_ws_refcount == 0))

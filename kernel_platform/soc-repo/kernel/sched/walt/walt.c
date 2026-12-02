@@ -4058,6 +4058,7 @@ static __always_inline bool is_top_app_cgroup_descendant(struct cgroup *cgroup)
 static void walt_update_tg_pointer(struct cgroup_subsys_state *css)
 {
 	struct cgroup *cur_cg = css->cgroup;
+	int dynamic_type = walt_dynamic_cgroup_type(cur_cg->kn->name);
 
 	if (!strcmp(cur_cg->kn->name, "apps") && (cur_cg->level == 1)) {
 		apps_cgroup = cur_cg;
@@ -4095,6 +4096,9 @@ static void walt_update_tg_pointer(struct cgroup_subsys_state *css)
 
 	} else if (!strcmp(css->cgroup->kn->name, "background")) {
 		walt_init_background_tg(css_tg(css));
+
+	} else if (dynamic_type >= 0) {
+		walt_init_dynamic_tg(css_tg(css), dynamic_type);
 
 	} else {
 		walt_init_tg(css_tg(css));
@@ -6430,6 +6434,7 @@ static void walt_init(struct work_struct *work)
 
 	register_syscore_ops(&walt_syscore_ops);
 	BUG_ON(alloc_related_thread_groups());
+	walt_init_dynamic_cgroups();
 	init_clusters();
 	walt_init_tg_pointers();
 

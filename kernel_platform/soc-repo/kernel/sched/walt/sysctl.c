@@ -39,10 +39,28 @@ static u32 max_supported_cpus_value = GENMASK_TYPE(u32, (MAX_CLUSTERS * MAX_CPUS
 static unsigned int min_cfs_boost_prio = 99;
 static unsigned int max_cfs_boost_prio = 119;
 
-char *cgroup_names[ANDROID_CGROUPS] = {"", "top-app", "foreground", "background"};
+char *cgroup_names[ANDROID_CGROUPS] = {
+	[0 ... ANDROID_CGROUPS-1]	= "other",
+	[ANDROID_CGROUP_ROOT]		= "/",
+	[ANDROID_CGROUP_TOPAPP]		= "top-app",
+	[ANDROID_CGROUP_FOREGROUND]	= "foreground",
+	[ANDROID_CGROUP_BACKGROUND]	= "background",
+};
 #ifdef CONFIG_SCHED_CLASS_EXT
 static char sched_scx_switch_cgroups[128];
 #endif
+
+/* match with sched_update_updown_migrate_values() */
+#define MAX_DYN_CGROUP_NAME_LEN	TASK_COMM_LEN
+static char sched_dynamic_cgroups[MAX_DYNAMIC_CGROUPS * (MAX_DYN_CGROUP_NAME_LEN + 1)];
+module_param_string(cgroups, sched_dynamic_cgroups, sizeof(sched_dynamic_cgroups), 0444);
+MODULE_PARM_DESC(cgroups,
+	"comma separated cpuctl names to support own migration margins");
+
+static char dynamic_cgroup_names[MAX_DYNAMIC_CGROUPS][MAX_DYN_CGROUP_NAME_LEN];
+static int nr_dynamic_cgroups;
+static unsigned int sysctl_sched_dynamic_updownmigrate
+	[MAX_DYNAMIC_CGROUPS][MAX_MARGIN_LEVELS][NUM_UPDOWN_SETTINGS];
 
 unsigned int sysctl_sched_topapp_updownmigrate_0[NUM_UPDOWN_SETTINGS];
 unsigned int sysctl_sched_topapp_updownmigrate_1[NUM_UPDOWN_SETTINGS];
@@ -171,6 +189,86 @@ unsigned int sysctl_sched_lb_rebalance_bg;
 
 /* range is [1 .. INT_MAX] */
 static int sysctl_task_read_pid = 1;
+
+/* names a dynamic cgroup cannot use */
+static const char * const reserved_cgroup_names[] = {
+	/* sysfs exists for these */
+	"topapp", "foreground", "background", "other_cgroup", "root",
+
+	/* walt_update_tg_pointer() internally matches */
+	"apps", "top-app", "foreground_window", "normal", "latency-sensitive",
+};
+
+static bool walt_dynamic_cgroup_name_valid(const char *name)
+{
+	int i;
+
+	if (!*name || strlen(name) >= MAX_DYN_CGROUP_NAME_LEN)
+		return false;
+
+	for (i = 0; i < ANDROID_CGROUPS; i++) {
+		if (!strcmp(name, cgroup_names[i]))
+			return false;
+	}
+
+	for (i = 0; i < ARRAY_SIZE(reserved_cgroup_names); i++) {
+		if (!strcmp(name, reserved_cgroup_names[i]))
+			return false;
+	}
+
+	return true;
+}
+
+/*
+ * must run before the task groups are classified and walt_register_sysctl().
+ */
+void walt_init_dynamic_cgroups(void)
+{
+	char buf[sizeof(sched_dynamic_cgroups)];
+	char *ptr, *token;
+
+	strscpy(buf, sched_dynamic_cgroups, sizeof(buf));
+	ptr = buf;
+
+	while ((token = strsep(&ptr, ",")) != NULL) {
+		token = strim(token);
+		if (!*token)
+			continue;
+
+		if (nr_dynamic_cgroups == MAX_DYNAMIC_CGROUPS) {
+			pr_warn("walt: cgroup '%s' ignored, only %d supported\n",
+				token, MAX_DYNAMIC_CGROUPS);
+			break;
+		}
+
+		if (!walt_dynamic_cgroup_name_valid(token)) {
+			pr_warn("walt: cgroup '%s' ignored, invalid or reserved name\n",
+				token);
+			continue;
+		}
+
+		strscpy(dynamic_cgroup_names[nr_dynamic_cgroups], token,
+			MAX_DYN_CGROUP_NAME_LEN);
+		cgroup_names[ANDROID_CGROUP_STATIC + nr_dynamic_cgroups] =
+			dynamic_cgroup_names[nr_dynamic_cgroups];
+		nr_dynamic_cgroups++;
+
+		pr_info("walt: cgroup '%s' assigned group type %d\n", token,
+			ANDROID_CGROUP_STATIC + nr_dynamic_cgroups - 1);
+	}
+}
+
+int walt_dynamic_cgroup_type(const char *name)
+{
+	int i;
+
+	for (i = 0; i < nr_dynamic_cgroups; i++) {
+		if (!strcmp(name, dynamic_cgroup_names[i]))
+			return ANDROID_CGROUP_STATIC + i;
+	}
+
+	return -ENOENT;
+}
 
 static int walt_proc_group_thresholds_handler(const struct ctl_table *table, int write,
 				       void __user *buffer, size_t *lenp,
@@ -894,6 +992,25 @@ unlock_mutex:
 }
 
 
+static bool walt_get_dynamic_updownmigrate(unsigned int *data, unsigned int *cluster,
+				unsigned int *cgroup)
+{
+	int i, j;
+
+	for (i = 0; i < nr_dynamic_cgroups; i++) {
+		for (j = 0; j < MAX_MARGIN_LEVELS; j++) {
+			if (data != &sysctl_sched_dynamic_updownmigrate[i][j][0])
+				continue;
+
+			*cluster = j;
+			*cgroup = ANDROID_CGROUP_STATIC + i;
+			return true;
+		}
+	}
+
+	return false;
+}
+
 int sched_cgroup_updown_migrate_handler(const struct ctl_table *table, int write,
 				void __user *buffer, size_t *lenp,
 				loff_t *ppos)
@@ -980,7 +1097,7 @@ int sched_cgroup_updown_migrate_handler(const struct ctl_table *table, int write
 	} else if (data == &sysctl_sched_root_cgroup_updownmigrate_2[0]) {
 		cluster = 2;
 		cgroup = ANDROID_CGROUP_ROOT;
-	} else {
+	} else if (!walt_get_dynamic_updownmigrate(data, &cluster, &cgroup)) {
 		ret = -EINVAL;
 		goto unlock_mutex;
 	}
@@ -2604,6 +2721,48 @@ static struct ctl_table walt_table[] = {
 	},
 };
 
+/* register a sched_{name}_updownmigrate knob for dynamic cgroup */
+static void walt_register_dynamic_cluster_sysctl(int cluster)
+{
+	static const char * const paths[MAX_MARGIN_LEVELS] = {
+		"walt/cluster0", "walt/cluster1", "walt/cluster2",
+	};
+	struct ctl_table_header *hdr;
+	struct ctl_table *table;
+	int i;
+
+	if (!nr_dynamic_cgroups)
+		return;
+
+	table = kcalloc(nr_dynamic_cgroups, sizeof(*table), GFP_KERNEL);
+	if (!table)
+		return;
+
+	for (i = 0; i < nr_dynamic_cgroups; i++) {
+		table[i].procname = kasprintf(GFP_KERNEL, "sched_%s_updownmigrate",
+					      dynamic_cgroup_names[i]);
+		if (!table[i].procname)
+			goto free_table;
+
+		table[i].data		= &sysctl_sched_dynamic_updownmigrate[i][cluster][0];
+		table[i].maxlen		= NUM_UPDOWN_SETTINGS * sizeof(unsigned int);
+		table[i].mode		= 0644;
+		table[i].proc_handler	= sched_cgroup_updown_migrate_handler;
+	}
+
+	hdr = register_sysctl_sz(paths[cluster], table, nr_dynamic_cgroups);
+	if (!hdr)
+		goto free_table;
+
+	kmemleak_not_leak(hdr);
+	return;
+
+free_table:
+	while (i-- > 0)
+		kfree(table[i].procname);
+	kfree(table);
+}
+
 void walt_register_sysctl(void)
 {
 	struct ctl_table_header *hdr, *hdr2,
@@ -2630,6 +2789,7 @@ void walt_register_sysctl(void)
 		hdr7 = register_sysctl("walt/cluster0/cluster1", cluster_01);
 		hdr8 = register_sysctl("walt/cluster1/cluster0", cluster_10);
 		hdr19 = register_sysctl("walt/cluster0", cluster_0);
+		walt_register_dynamic_cluster_sysctl(0);
 		kmemleak_not_leak(hdr4);
 		kmemleak_not_leak(hdr7);
 		kmemleak_not_leak(hdr8);
@@ -2642,6 +2802,7 @@ void walt_register_sysctl(void)
 		hdr11 = register_sysctl("walt/cluster2/cluster0", cluster_20);
 		hdr12 = register_sysctl("walt/cluster2/cluster1", cluster_21);
 		hdr20 = register_sysctl("walt/cluster1", cluster_1);
+		walt_register_dynamic_cluster_sysctl(1);
 		kmemleak_not_leak(hdr5);
 		kmemleak_not_leak(hdr9);
 		kmemleak_not_leak(hdr10);
@@ -2658,6 +2819,7 @@ void walt_register_sysctl(void)
 		hdr17 = register_sysctl("walt/cluster3/cluster1", cluster_31);
 		hdr18 = register_sysctl("walt/cluster3/cluster2", cluster_32);
 		hdr21 = register_sysctl("walt/cluster2", cluster_2);
+		walt_register_dynamic_cluster_sysctl(2);
 		kmemleak_not_leak(hdr6);
 		kmemleak_not_leak(hdr13);
 		kmemleak_not_leak(hdr14);

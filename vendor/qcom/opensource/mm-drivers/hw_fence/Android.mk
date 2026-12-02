@@ -6,7 +6,7 @@ include $(CLEAR_VARS)
 ifneq ($(findstring vendor,$(LOCAL_PATH)),)
 
 ifneq ($(findstring opensource,$(LOCAL_PATH)),)
-	MSM_HW_FENCE_BLD_DIR := $(TOP)/vendor/qcom/opensource/mm-drivers/hw_fence
+	MSM_HW_FENCE_BLD_DIR := $(TOP)/$(BOARD_OPENSOURCE_DIR)/mm-drivers/hw_fence
 endif # opensource
 
 DLKM_DIR := $(TOP)/device/qcom/common/dlkm

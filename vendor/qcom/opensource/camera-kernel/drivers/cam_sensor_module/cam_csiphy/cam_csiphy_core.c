@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-only
 /*
  * Copyright (c) 2017-2021, The Linux Foundation. All rights reserved.
- * Copyright (c) 2023-2025 Qualcomm Innovation Center, Inc. All rights reserved.
+ * Copyright (c) Qualcomm Technologies, Inc. and/or its subsidiaries.
  */
 
 #include <linux/module.h>
@@ -41,6 +41,11 @@ static DEFINE_MUTEX(active_csiphy_cnt_mutex);
 
 static int csiphy_dump;
 module_param(csiphy_dump, int, 0644);
+
+static int csiphy_onthego_reg_count;
+static unsigned int csiphy_onthego_regs[150];
+module_param_array(csiphy_onthego_regs, uint, &csiphy_onthego_reg_count, 0644);
+MODULE_PARM_DESC(csiphy_onthego_regs, "Functionality to let csiphy registers program on the fly");
 
 struct g_csiphy_data {
 	void __iomem *base_address;
@@ -88,6 +93,32 @@ static void cam_csiphy_reset_phyconfig_param(struct csiphy_device *csiphy_dev,
 	csiphy_dev->csiphy_info[index].hdl_data.device_hdl = -1;
 }
 
+static inline void cam_csiphy_apply_onthego_reg_values(void __iomem *csiphybase,
+	uint8_t csiphy_idx)
+{
+	int i;
+
+	CAM_DBG(CAM_CSIPHY, "csiphy: %d, onthego_reg_count: %d",
+		csiphy_idx, csiphy_onthego_reg_count);
+
+	if (csiphy_onthego_reg_count % 3)
+		csiphy_onthego_reg_count -= (csiphy_onthego_reg_count % 3);
+
+	for (i = 0; i < csiphy_onthego_reg_count; i += 3) {
+		cam_io_w_mb(csiphy_onthego_regs[i + 1],
+			csiphybase + csiphy_onthego_regs[i]);
+
+		if (csiphy_onthego_regs[i + 2])
+			usleep_range(csiphy_onthego_regs[i + 2],
+				csiphy_onthego_regs[i + 2] + 5);
+
+		CAM_INFO(CAM_CSIPHY, "Offset: 0x%x, Val: 0x%x Delay(us): %u",
+			csiphy_onthego_regs[i],
+			cam_io_r_mb(csiphybase + csiphy_onthego_regs[i]),
+			csiphy_onthego_regs[i + 2]);
+	}
+}
+
 void cam_csiphy_query_cap(struct csiphy_device *csiphy_dev,
 	struct cam_csiphy_query_cap *csiphy_cap)
 {
@@ -96,6 +127,97 @@ void cam_csiphy_query_cap(struct csiphy_device *csiphy_dev,
 	csiphy_cap->slot_info = soc_info->index;
 	csiphy_cap->version = csiphy_dev->hw_version;
 	csiphy_cap->clk_lane = csiphy_dev->clk_lane;
+}
+
+int cam_csiphy_dump_lane_status(struct csiphy_device *csiphy_dev)
+{
+	struct cam_hw_soc_info *soc_info;
+	void __iomem *phybase = NULL;
+	void __iomem *lane0_offset = 0;
+	void __iomem *lane1_offset = 0;
+	void __iomem *lane2_offset = 0;
+	void __iomem *lane3_offset = 0;
+	void __iomem *clk_offset = 0;
+	struct csiphy_reg_parms_t *csiphy_reg;
+	struct cam_cphy_dphy_status_reg_params_t *status_regs;
+	uint32_t val0, val1, val2, val3, clk_val;
+	int i = 0;
+
+	if (!csiphy_dev) {
+		CAM_ERR(CAM_CSIPHY, "Null csiphy_dev");
+		return -EINVAL;
+	}
+
+	soc_info = &csiphy_dev->soc_info;
+	if (!soc_info) {
+		CAM_ERR(CAM_CSIPHY, "Null soc_info");
+		return -EINVAL;
+	}
+
+	if (!g_phy_data[soc_info->index].base_address) {
+		CAM_ERR(CAM_CSIPHY, "Invalid cphy_idx: %d", soc_info->index);
+		return -EINVAL;
+	}
+
+	csiphy_reg = &csiphy_dev->ctrl_reg->csiphy_reg;
+	status_regs = csiphy_reg->status_reg_params;
+	phybase = g_phy_data[soc_info->index].base_address;
+
+	if (!status_regs) {
+		CAM_ERR(CAM_CSIPHY, "2ph/3ph status offset not set");
+		return -EINVAL;
+	}
+
+	if (g_phy_data[soc_info->index].is_3phase) {
+		CAM_INFO(CAM_CSIPHY, "Dumping 3ph status regs");
+		lane0_offset = phybase + status_regs->csiphy_3ph_status0_offset;
+		lane1_offset =
+			lane0_offset + csiphy_reg->size_offset_betn_lanes;
+		lane2_offset =
+			lane1_offset + csiphy_reg->size_offset_betn_lanes;
+
+		for (i = 0; i < status_regs->csiphy_3ph_status_size; i++) {
+			val0 = cam_io_r(lane0_offset + (i * 4));
+			val1 = cam_io_r(lane1_offset + (i * 4));
+			val2 = cam_io_r(lane2_offset + (i * 4));
+			CAM_INFO(CAM_CSIPHY,
+				"PHY: %d, Status%u. Ln0: 0x%x, Ln1: 0x%x, Ln2: 0x%x",
+				soc_info->index, i, val0, val1, val2);
+			cam_io_w_mb(val0, lane0_offset + (i * 4));
+			cam_io_w_mb(val1, lane1_offset + (i * 4));
+			cam_io_w_mb(val2, lane2_offset + (i * 4));
+		}
+	} else {
+		CAM_INFO(CAM_CSIPHY, "Dumping 2ph status regs");
+		lane0_offset = phybase + status_regs->csiphy_2ph_status0_offset;
+		lane1_offset =
+			lane0_offset + csiphy_reg->size_offset_betn_lanes;
+		lane2_offset =
+			lane1_offset + csiphy_reg->size_offset_betn_lanes;
+		lane3_offset =
+			lane2_offset + csiphy_reg->size_offset_betn_lanes;
+		clk_offset =
+			lane3_offset + (csiphy_reg->size_offset_betn_lanes / 2);
+
+		for (i = 0; i < status_regs->csiphy_2ph_status_size; i++) {
+			clk_val = cam_io_r(clk_offset + (i * 4));
+			val0    = cam_io_r(lane0_offset + (i * 4));
+			val1    = cam_io_r(lane1_offset + (i * 4));
+			val2    = cam_io_r(lane2_offset + (i * 4));
+			val3    = cam_io_r(lane3_offset + (i * 4));
+			CAM_INFO(CAM_CSIPHY,
+				"PHY: %d, Status%u. "
+				"CLK_LN: 0x%x Ln0: 0x%x, Ln1: 0x%x, Ln2: 0x%x, Ln3: 0x%x",
+				soc_info->index, i,
+				clk_val, val0, val1, val2, val3);
+			cam_io_w_mb(clk_val, clk_offset + (i * 4));
+			cam_io_w_mb(val0, lane0_offset + (i * 4));
+			cam_io_w_mb(val1, lane1_offset + (i * 4));
+			cam_io_w_mb(val2, lane2_offset + (i * 4));
+			cam_io_w_mb(val3, lane3_offset + (i * 4));
+		}
+	}
+	return 0;
 }
 
 void cam_csiphy_reset(struct csiphy_device *csiphy_dev)
@@ -107,6 +229,11 @@ void cam_csiphy_reset(struct csiphy_device *csiphy_dev)
 	struct cam_hw_soc_info *soc_info = &csiphy_dev->soc_info;
 
 	base = soc_info->reg_map[0].mem_base;
+
+	if (csiphy_dev->en_lane_status_reg_dump) {
+		CAM_INFO(CAM_CSIPHY, "Status Reg Dump before phy reset");
+		cam_csiphy_dump_lane_status(csiphy_dev);
+	}
 
 	for (i = 0; i < size; i++) {
 		cam_io_w_mb(
@@ -541,25 +668,14 @@ irqreturn_t cam_csiphy_irq(int irq_num, void *data)
 {
 	struct csiphy_device *csiphy_dev =
 		(struct csiphy_device *)data;
-	struct cam_hw_soc_info *soc_info = NULL;
-	struct csiphy_reg_parms_t *csiphy_reg = NULL;
-	void __iomem *base = NULL;
-
 	if (!csiphy_dev) {
 		CAM_ERR(CAM_CSIPHY, "Invalid Args");
 		return IRQ_NONE;
 	}
 
-	soc_info = &csiphy_dev->soc_info;
-	base = csiphy_dev->soc_info.reg_map[0].mem_base;
-	csiphy_reg = &csiphy_dev->ctrl_reg->csiphy_reg;
-
 	if (csiphy_dev->enable_irq_dump) {
 		cam_csiphy_status_dmp(csiphy_dev);
-		cam_io_w_mb(0x1,
-			base + csiphy_reg->mipi_csiphy_glbl_irq_cmd_addr);
-		cam_io_w_mb(0x0,
-			base + csiphy_reg->mipi_csiphy_glbl_irq_cmd_addr);
+		cam_csiphy_irq_clear(csiphy_dev);
 	}
 
 	return IRQ_HANDLED;
@@ -1486,6 +1602,15 @@ int32_t cam_csiphy_core_cfg(void *phy_dev,
 				}
 			}
 
+			rc = cam_csiphy_update_lane(csiphy_dev, offset, true);
+			if (csiphy_dump == 1)
+				cam_csiphy_mem_dmp(&csiphy_dev->soc_info);
+			if (rc) {
+				CAM_ERR(CAM_CSIPHY,
+					"Update enable lane failed, rc: %d", rc);
+				goto release_mutex;
+			}
+
 			if (csiphy_dev->csiphy_info[offset].csiphy_3phase) {
 				rc = cam_csiphy_cphy_data_rate_config(
 					csiphy_dev, offset);
@@ -1495,15 +1620,6 @@ int32_t cam_csiphy_core_cfg(void *phy_dev,
 						rc);
 					goto release_mutex;
 				}
-			}
-
-			rc = cam_csiphy_update_lane(csiphy_dev, offset, true);
-			if (csiphy_dump == 1)
-				cam_csiphy_mem_dmp(&csiphy_dev->soc_info);
-			if (rc) {
-				CAM_ERR(CAM_CSIPHY,
-					"Update enable lane failed, rc: %d", rc);
-				goto release_mutex;
 			}
 
 			csiphy_dev->start_dev_count++;
@@ -1578,6 +1694,11 @@ int32_t cam_csiphy_core_cfg(void *phy_dev,
 			mutex_unlock(&active_csiphy_cnt_mutex);
 		}
 
+		if (csiphy_onthego_reg_count)
+			cam_csiphy_apply_onthego_reg_values(
+				csiphy_dev->soc_info.reg_map[0].mem_base,
+				csiphy_dev->soc_info.index);
+
 		CAM_DBG(CAM_CSIPHY, "START DEV CNT: %d",
 			csiphy_dev->start_dev_count);
 		csiphy_dev->csiphy_state = CAM_CSIPHY_START;
@@ -1588,6 +1709,10 @@ int32_t cam_csiphy_core_cfg(void *phy_dev,
 			csiphy_dev->csiphy_info[offset].secure_mode,
 			csiphy_dev->csiphy_info[offset].data_rate,
 			csiphy_dev->csiphy_info[offset].settle_time);
+
+		if (csiphy_dev->en_full_phy_reg_dump)
+			cam_csiphy_full_reg_dump(&csiphy_dev->soc_info);
+
 	}
 		break;
 	case CAM_CONFIG_DEV_EXTERNAL: {

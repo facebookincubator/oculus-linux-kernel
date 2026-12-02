@@ -388,6 +388,37 @@ static int wlan_hdd_update_scan_ies(struct hdd_adapter *adapter,
 	return 0;
 }
 
+void wlan_hdd_strip_mbo_ie(uint8_t *ie, uint16_t *ie_len)
+{
+	uint8_t *cur_ie = ie;
+	uint16_t rem_len = *ie_len;
+	uint16_t remove_len;
+	uint8_t elem_id, elem_len;
+
+	while (rem_len >= 2) {
+		elem_id = cur_ie[0];
+		elem_len = cur_ie[1];
+
+		if ((uint16_t)(elem_len + 2) > rem_len)
+			break;
+
+		if (elem_id == WLAN_ELEMID_VENDOR &&
+		    elem_len >= MBO_OUI_TYPE_SIZE &&
+		    0 == qdf_mem_cmp(&cur_ie[2], MBO_OUI_TYPE,
+				      MBO_OUI_TYPE_SIZE)) {
+			remove_len = (uint16_t)elem_len + 2;
+			qdf_mem_move(cur_ie, cur_ie + remove_len,
+				     rem_len - remove_len);
+			*ie_len -= remove_len;
+			rem_len -= remove_len;
+			continue;
+		}
+
+		cur_ie += (elem_len + 2);
+		rem_len -= (elem_len + 2);
+	}
+}
+
 static int
 wlan_hdd_enqueue_blocked_scan_request(struct net_device *dev,
 				      struct cfg80211_scan_request *request,
@@ -618,6 +649,9 @@ static int __wlan_hdd_cfg80211_scan(struct wiphy *wiphy,
 		memcpy(scan_info->scan_add_ie.addIEdata, request->ie,
 		       request->ie_len);
 		scan_info->scan_add_ie.length = request->ie_len;
+
+		wlan_hdd_strip_mbo_ie(scan_info->scan_add_ie.addIEdata,
+				      &scan_info->scan_add_ie.length);
 
 		wlan_hdd_update_scan_ies(adapter, scan_info,
 				scan_info->scan_add_ie.addIEdata,
@@ -1589,6 +1623,31 @@ void wlan_hdd_cfg80211_abort_scan(struct wiphy *wiphy,
 }
 #endif
 
+static void hdd_scan_flush_cds_recovery_handler(void)
+{
+	struct hdd_context *hdd_ctx = cds_get_context(QDF_MODULE_ID_HDD);
+	struct wlan_objmgr_pdev *pdev;
+
+	if (wlan_hdd_validate_context(hdd_ctx))
+		return;
+
+	if (hdd_ctx->driver_status != DRIVER_MODULES_ENABLED ||
+	    !hdd_ctx->psoc)
+		return;
+
+	pdev = wlan_objmgr_get_pdev_by_id(hdd_ctx->psoc,
+					  0, WLAN_SCAN_ID);
+	if (!pdev) {
+		hdd_err("pdev is NULL");
+		return;
+	}
+
+	wlan_cfg80211_cleanup_scan_queue(pdev, NULL);
+
+	if (pdev)
+		wlan_objmgr_pdev_release_ref(pdev, WLAN_SCAN_ID);
+}
+
 /**
  * hdd_scan_context_destroy() - Destroy scan context
  * @hdd_ctx:	HDD context.
@@ -1599,6 +1658,7 @@ void wlan_hdd_cfg80211_abort_scan(struct wiphy *wiphy,
  */
 void hdd_scan_context_destroy(struct hdd_context *hdd_ctx)
 {
+	cds_unregister_scan_flush_recovery_callback();
 }
 
 /**
@@ -1611,5 +1671,7 @@ void hdd_scan_context_destroy(struct hdd_context *hdd_ctx)
  */
 int hdd_scan_context_init(struct hdd_context *hdd_ctx)
 {
+	cds_register_scan_flush_recovery_callback(
+			hdd_scan_flush_cds_recovery_handler);
 	return 0;
 }

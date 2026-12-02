@@ -83,6 +83,15 @@ struct sdl_ipc_session {
 	u64 total_tx_bytes;
 
 	struct wakeup_source *ws;
+
+	/* AP-local wake attribution statistics, protected by wake.lock. */
+	u64 causal_wake_count;
+	u64 coalesced_wake_count;
+	u64 owner_bytes;
+	u64 coalesced_bytes;
+	u64 piggyback_fragments;
+	u64 piggyback_bytes;
+	u64 last_wake_id;
 };
 
 int sdl_ipc_session_get_count_from_of(struct sdl_ipc_instance *sdl_instance,

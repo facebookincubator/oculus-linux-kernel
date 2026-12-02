@@ -1040,16 +1040,21 @@ static int _sde_kms_unmap_all_splash_regions(struct sde_kms *sde_kms)
 	return ret;
 }
 
+static int _sde_kms_get_power_mode(struct drm_crtc_state *crtc_state,
+				   struct drm_connector_state *conn_state)
+{
+	if (!crtc_state->active)
+		return SDE_MODE_DPMS_OFF;
+
+	return sde_connector_get_property(conn_state, CONNECTOR_PROP_LP);
+}
+
 static int _sde_kms_get_blank(struct drm_crtc_state *crtc_state,
 		struct drm_connector_state *conn_state)
 {
 	int lp_mode, blank;
 
-	if (crtc_state->active)
-		lp_mode = sde_connector_get_property(conn_state,
-							CONNECTOR_PROP_LP);
-	else
-		lp_mode = SDE_MODE_DPMS_OFF;
+	lp_mode = _sde_kms_get_power_mode(crtc_state, conn_state);
 
 	switch (lp_mode) {
 	case SDE_MODE_DPMS_ON:
@@ -1066,6 +1071,58 @@ static int _sde_kms_get_blank(struct drm_crtc_state *crtc_state,
 	}
 
 	return blank;
+}
+
+static bool sde_kms_is_power_transition(struct msm_kms *kms, struct drm_atomic_state *state)
+{
+	struct drm_connector_state *old_conn_state, *new_conn_state;
+	struct drm_crtc_state *old_crtc_state, *new_crtc_state;
+	struct msm_display_mode *new_msm_mode;
+	struct drm_connector *connector;
+	int i, old_mode, new_mode, old_fps, new_fps;
+
+	if (!kms || !state)
+		return false;
+
+	for_each_oldnew_connector_in_state(state, connector, old_conn_state,
+					   new_conn_state, i) {
+		old_crtc_state = old_conn_state->crtc ?
+			drm_atomic_get_old_crtc_state(state, old_conn_state->crtc) :
+			NULL;
+		new_crtc_state = new_conn_state->crtc ?
+			drm_atomic_get_new_crtc_state(state, new_conn_state->crtc) :
+			NULL;
+
+		if (!old_crtc_state && old_conn_state->crtc)
+			old_crtc_state = old_conn_state->crtc->state;
+		if (!new_crtc_state && new_conn_state->crtc)
+			new_crtc_state = new_conn_state->crtc->state;
+
+		old_mode = old_crtc_state ?
+			_sde_kms_get_power_mode(old_crtc_state, old_conn_state) :
+			SDE_MODE_DPMS_OFF;
+		new_mode = new_crtc_state ?
+			_sde_kms_get_power_mode(new_crtc_state, new_conn_state) :
+			SDE_MODE_DPMS_OFF;
+		if (old_mode != new_mode)
+			return true;
+
+		if (!old_crtc_state || !new_crtc_state)
+			continue;
+
+		old_fps = drm_mode_vrefresh(&old_crtc_state->mode);
+		new_fps = drm_mode_vrefresh(&new_crtc_state->mode);
+		new_msm_mode = &to_sde_connector_state(new_conn_state)->msm_mode;
+
+		/* DMS-FPS sends panel commands without changing the blank mode. */
+		if (old_crtc_state->active && new_crtc_state->active &&
+		    old_crtc_state->mode.hdisplay == new_crtc_state->mode.hdisplay &&
+		    old_crtc_state->mode.vdisplay == new_crtc_state->mode.vdisplay &&
+		    old_fps != new_fps && msm_is_mode_seamless_dms(new_msm_mode))
+			return true;
+	}
+
+	return false;
 }
 
 static void _sde_kms_drm_check_dpms(struct drm_atomic_state *old_state,
@@ -5623,6 +5680,7 @@ static const struct msm_kms_funcs kms_funcs = {
 	.prepare_commit  = sde_kms_prepare_commit,
 	.commit          = sde_kms_commit,
 	.complete_commit = sde_kms_complete_commit,
+	.is_power_transition = sde_kms_is_power_transition,
 	.cancel_vrr_timers = sde_kms_cancel_vrr_timers,
 	.get_msm_mode = sde_kms_get_msm_mode,
 	.wait_for_crtc_commit_done = sde_kms_wait_for_commit_done,

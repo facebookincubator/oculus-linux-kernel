@@ -538,6 +538,24 @@ int hfi_core_unmap_iova(unsigned long iova, size_t size);
  */
 int hfi_core_notify_rsp_timeout(struct hfi_core_session *hfi_session);
 
+/*
+ * hfi_core_trigger_ssr - Request a DCP subsystem restart from software
+ *
+ * Recovery path for a DCP that is still executing - and therefore still
+ * answering the smp2p ping - but can no longer service HFI traffic. Such a DCP
+ * raises neither dcp_wdog_bus_error_irq nor smp2p_fatal_irq, so the IRQ-driven
+ * SSR path never fires and the display stays dead until reboot. Queues the same
+ * work hfi_core_dcp_fatal_irq_handler() does.
+ *
+ * @hfi_session [in]: HFI core session, this was returned during
+ *                    'hfi_core_open'.
+ * @reason [in]: short description of the fault, logged with the restart.
+ *
+ * Return: 0 if a restart was queued, -EALREADY if one is already running,
+ *         -EPERM if SSR handling is disabled, or negative errno.
+ */
+int hfi_core_trigger_ssr(struct hfi_core_session *hfi_session, const char *reason);
+
 /**
  * hfi_core_hw_fence_init() - Initialize hardware fence for HFI client 0.
  *
@@ -667,6 +685,12 @@ static inline int hfi_core_unmap_iova(unsigned long iova, size_t size)
 }
 
 static inline int hfi_core_notify_rsp_timeout(struct hfi_core_session *hfi_session)
+{
+	return -EINVAL;
+}
+
+static inline int hfi_core_trigger_ssr(struct hfi_core_session *hfi_session,
+		const char *reason)
 {
 	return -EINVAL;
 }

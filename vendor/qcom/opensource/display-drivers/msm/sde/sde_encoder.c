@@ -7993,6 +7993,36 @@ int sde_encoder_helper_inc_pending(struct drm_encoder *drm_enc)
 	return atomic_read(&sde_enc->pending_commit_cnt);
 }
 
+void sde_encoder_helper_reset_pending(struct drm_encoder *drm_enc)
+{
+	struct sde_encoder_virt *sde_enc;
+	struct sde_encoder_phys *phys_enc;
+	unsigned long lock_flags;
+
+	if (!drm_enc) {
+		SDE_ERROR("invalid encoder\n");
+		return;
+	}
+	sde_enc = to_sde_encoder_virt(drm_enc);
+
+	spin_lock_irqsave(&sde_enc->enc_spinlock, lock_flags);
+
+	/* clear all three: commit gates COMMIT_DONE, release gates TX_COMPLETE */
+	SDE_EVT32(DRMID(drm_enc), atomic_read(&sde_enc->pending_commit_cnt));
+	atomic_set(&sde_enc->pending_commit_cnt, 0);
+
+	phys_enc = sde_enc->cur_master;
+	if (phys_enc) {
+		SDE_EVT32(DRMID(drm_enc),
+			atomic_read(&phys_enc->pending_retire_fence_cnt),
+			atomic_read(&phys_enc->pending_release_fence_cnt));
+		atomic_set(&phys_enc->pending_retire_fence_cnt, 0);
+		atomic_set(&phys_enc->pending_release_fence_cnt, 0);
+	}
+
+	spin_unlock_irqrestore(&sde_enc->enc_spinlock, lock_flags);
+}
+
 #if IS_ENABLED(CONFIG_DEBUG_FS)
 static int _sde_encoder_status_show(struct seq_file *s, void *data)
 {

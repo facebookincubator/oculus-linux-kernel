@@ -95,6 +95,52 @@ int hif_sdio_bus_resume(struct hif_softc *hif_ctx)
 	return 0;
 }
 
+#ifdef FEATURE_RUNTIME_PM
+struct hif_runtime_pm_ctx *hif_sdio_get_rpm_ctx(struct hif_softc *scn)
+{
+	struct hif_sdio_softc *sc = HIF_GET_SDIO_SOFTC(scn);
+
+	return &sc->rpm_ctx;
+}
+
+struct device *hif_sdio_get_dev(struct hif_softc *scn)
+{
+	struct hif_sdio_softc *sc = HIF_GET_SDIO_SOFTC(scn);
+
+	return sc->dev;
+}
+#endif
+void hif_sdio_enable_power_management(struct hif_softc *hif_sc,
+				       bool is_packet_log_enabled)
+{
+	struct hif_sdio_softc *sdio_ctx = HIF_GET_SDIO_SOFTC(hif_sc);
+	uint32_t mode;
+
+	if (!sdio_ctx) {
+		hif_err("hif_ctx null");
+		return;
+	}
+
+	mode = hif_get_conparam(hif_sc);
+	if (mode == QDF_GLOBAL_FTM_MODE) {
+		hif_info("FTM mode");
+		return;
+	}
+
+	hif_pm_runtime_start(hif_sc);
+}
+
+void hif_sdio_disable_power_management(struct hif_softc *hif_ctx)
+{
+	struct hif_sdio_softc *sdio_ctx = HIF_GET_PCI_SOFTC(hif_ctx);
+
+	if (!sdio_ctx) {
+		hif_err("hif_ctx null");
+		return;
+	}
+
+	hif_pm_runtime_stop(hif_ctx);
+}
 /**
  * hif_enable_power_gating() - enable HW power gating
  *
@@ -111,6 +157,7 @@ void hif_enable_power_gating(void *hif_ctx)
  */
 void hif_sdio_close(struct hif_softc *hif_sc)
 {
+	hif_pm_runtime_close(hif_sc);
 }
 
 /**
@@ -125,6 +172,7 @@ QDF_STATUS hif_sdio_open(struct hif_softc *hif_sc,
 {
 	hif_sc->bus_type = bus_type;
 
+	hif_pm_runtime_open(hif_sc);
 	return QDF_STATUS_SUCCESS;
 }
 

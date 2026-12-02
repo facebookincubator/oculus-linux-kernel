@@ -223,6 +223,16 @@ static QDF_STATUS send_roam_scan_offload_rssi_thresh_cmd_tlv(
 	rssi_threshold_fp->rssi_thresh_offset_5g =
 		roam_req->rssi_thresh_offset_5g;
 	rssi_threshold_fp->flags = roam_req->flags;
+	rssi_threshold_fp->hbr_periodic_roam_scan_enable =
+			roam_req->hbr_periodic_scan_enable;
+	rssi_threshold_fp->hbr_periodic_rssi_delta =
+			roam_req->hbr_periodic_rssi_delta;
+	rssi_threshold_fp->hbr_periodic_2g_scan_interval_sec =
+			roam_req->hbr_periodic_2g_scan_interval;
+	rssi_threshold_fp->hbr_periodic_5g_scan_interval_sec =
+			roam_req->hbr_periodic_5g_scan_interval;
+	rssi_threshold_fp->hbr_periodic_first_scan_interval_sec =
+			roam_req->hbr_periodic_first_scan_interval;
 
 	buf_ptr += sizeof(wmi_roam_scan_rssi_threshold_fixed_param);
 	WMITLV_SET_HDR(buf_ptr,
@@ -320,6 +330,12 @@ static QDF_STATUS send_roam_scan_offload_rssi_thresh_cmd_tlv(
 		  data_rssi_param->roam_data_rssi_thres,
 		  data_rssi_param->flags,
 		  data_rssi_param->rx_inactivity_ms);
+	wmi_debug("HBR scan enable %d, rssi delta %d, 2g scan int %d, 5g scan int %d, first scan int %d",
+		  rssi_threshold_fp->hbr_periodic_roam_scan_enable,
+		  rssi_threshold_fp->hbr_periodic_rssi_delta,
+		  rssi_threshold_fp->hbr_periodic_2g_scan_interval_sec,
+		  rssi_threshold_fp->hbr_periodic_5g_scan_interval_sec,
+		  rssi_threshold_fp->hbr_periodic_first_scan_interval_sec);
 
 	wmi_mtrace(WMI_ROAM_SCAN_RSSI_THRESHOLD, NO_SESSION, 0);
 	status = wmi_unified_cmd_send(wmi_handle, buf,

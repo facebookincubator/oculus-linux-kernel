@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-only
 /*
  * Copyright (c) 2017-2021, The Linux Foundation. All rights reserved.
- * Copyright (c) 2025 Qualcomm Innovation Center, Inc. All rights reserved.
+ * Copyright (c) Qualcomm Technologies, Inc. and/or its subsidiaries.
  */
 
 #include "cam_csiphy_soc.h"
@@ -17,6 +17,9 @@
 #include "include/cam_csiphy_2_1_0_hwreg.h"
 #include "include/cam_csiphy_2_3_0_hwreg.h"
 #include "cam_subdev.h"
+
+#define CSIPHY_LOG_BUFFER_SIZE_IN_BYTES      250
+#define IO_REG_DUMP_ONE_LOG_LINE_MAX_SIZE    16
 
 /* Clock divide factor for CPHY spec v1.0 */
 #define CSIPHY_DIVISOR_16           16
@@ -94,6 +97,51 @@ int32_t cam_csiphy_status_dmp(struct csiphy_device *csiphy_dev)
 	resource_size_t            size = 0;
 	void __iomem              *phy_base = NULL;
 	int                        reg_id = 0;
+	uint32_t                   irq, status_reg;
+	char                       phy_irq_status_str[200];
+	char                       phy_irq_status_bit[10];
+
+	if (!csiphy_dev) {
+		rc = -EINVAL;
+		CAM_ERR(CAM_CSIPHY, "invalid input %d", rc);
+		return rc;
+	}
+
+	csiphy_reg = &csiphy_dev->ctrl_reg->csiphy_reg;
+	phy_base = csiphy_dev->soc_info.reg_map[0].mem_base;
+	status_reg = csiphy_reg->mipi_csiphy_interrupt_status0_addr;
+	size = csiphy_reg->csiphy_interrupt_status_size;
+	phy_irq_status_str[0] = '\0';
+
+	if (phy_base != NULL) {
+		for (reg_id = 0; reg_id < size; reg_id++) {
+			irq = cam_io_r(phy_base + status_reg + (0x4 * reg_id));
+
+			snprintf(phy_irq_status_bit, sizeof(phy_irq_status_bit),
+				"0x%x ", irq);
+
+			strlcat(phy_irq_status_str, phy_irq_status_bit,
+				sizeof(phy_irq_status_str));
+		}
+		CAM_INFO(CAM_CSIPHY,
+			"PHY base addr=%pK offset=0x%x size=%llu CSIPHY%d_IRQ_STATUS_ADDR = %s",
+			phy_base, status_reg, (unsigned long long)size,
+			csiphy_dev->soc_info.index, phy_irq_status_str);
+	} else {
+		rc = -EINVAL;
+		CAM_ERR(CAM_CSIPHY, "phy base is NULL  %d", rc);
+		return rc;
+	}
+	return rc;
+}
+
+int32_t cam_csiphy_irq_clear(struct csiphy_device *csiphy_dev)
+{
+	struct csiphy_reg_parms_t *csiphy_reg = NULL;
+	int32_t                    rc = 0;
+	resource_size_t            size = 0;
+	void __iomem              *phy_base = NULL;
+	int                        reg_id = 0;
 	uint32_t                   irq, status_reg, clear_reg;
 
 	if (!csiphy_dev) {
@@ -108,17 +156,121 @@ int32_t cam_csiphy_status_dmp(struct csiphy_device *csiphy_dev)
 	clear_reg = csiphy_reg->mipi_csiphy_interrupt_clear0_addr;
 	size = csiphy_reg->csiphy_interrupt_status_size;
 
-	CAM_INFO(CAM_CSIPHY, "PHY base addr=%pK offset=0x%x size=%llu",
-		phy_base, status_reg, size);
-
 	if (phy_base != NULL) {
 		for (reg_id = 0; reg_id < size; reg_id++) {
 			irq = cam_io_r(phy_base + status_reg + (0x4 * reg_id));
 			cam_io_w_mb(irq, phy_base + clear_reg + (0x4 * reg_id));
+		}
+		cam_io_w_mb(0x1,
+			phy_base + csiphy_reg->mipi_csiphy_glbl_irq_cmd_addr);
+		cam_io_w_mb(0x0,
+			phy_base + csiphy_reg->mipi_csiphy_glbl_irq_cmd_addr);
+	} else {
+		rc = -EINVAL;
+		CAM_ERR(CAM_CSIPHY, "phy base is NULL  %d", rc);
+		return rc;
+	}
 
-			CAM_INFO(CAM_CSIPHY,
-				"CSIPHY%d_IRQ_STATUS_ADDR%d = 0x%x",
-				csiphy_dev->soc_info.index, reg_id, irq);
+	return rc;
+}
+
+static int cam_csiphy_io_dump(void __iomem *base_addr, uint16_t num_regs, int csiphy_idx)
+{
+	char                                    *buffer;
+	uint8_t                                  buffer_offset = 0;
+	uint8_t                                  rem_buffer_size = CSIPHY_LOG_BUFFER_SIZE_IN_BYTES;
+	uint16_t                                 i;
+	uint32_t                                 reg_offset;
+
+	if (!base_addr || !num_regs) {
+		CAM_ERR(CAM_CSIPHY, "Invalid params. base_addr: 0x%p num_regs: %u",
+			base_addr, num_regs);
+		return -EINVAL;
+	}
+
+	buffer = kzalloc(CSIPHY_LOG_BUFFER_SIZE_IN_BYTES, GFP_ATOMIC);
+	if (!buffer) {
+		CAM_ERR(CAM_CSIPHY, "Could not allocate the memory for buffer");
+		return -ENOMEM;
+	}
+
+	CAM_INFO(CAM_CSIPHY, "Base: 0x%pK num_regs: %u", base_addr, num_regs);
+	CAM_INFO(CAM_CSIPHY, "CSIPHY:%d register dump:", csiphy_idx);
+	for (i = 0; i < num_regs; i++) {
+		reg_offset = i << 2;
+		buffer_offset += scnprintf(buffer + buffer_offset, rem_buffer_size, "%#06X:%#04X ",
+			reg_offset, cam_io_r_mb(base_addr + reg_offset));
+
+		rem_buffer_size = CSIPHY_LOG_BUFFER_SIZE_IN_BYTES - buffer_offset;
+
+		if (rem_buffer_size <= IO_REG_DUMP_ONE_LOG_LINE_MAX_SIZE) {
+			buffer[buffer_offset - 1] = '\0';
+			CAM_INFO(CAM_CSIPHY, "%s", buffer);
+			buffer_offset = 0;
+			rem_buffer_size = CSIPHY_LOG_BUFFER_SIZE_IN_BYTES;
+		}
+	}
+
+	if (buffer_offset) {
+		buffer[buffer_offset - 1] = '\0';
+		CAM_INFO(CAM_CSIPHY, "%s", buffer);
+	}
+
+	kfree(buffer);
+
+	return 0;
+}
+
+int32_t cam_csiphy_full_reg_dump(struct cam_hw_soc_info *soc_info)
+{
+	int32_t rc = 0;
+	resource_size_t size = 0;
+	void __iomem *addr = NULL;
+
+	if (!soc_info) {
+		rc = -EINVAL;
+		CAM_ERR(CAM_CSIPHY, "invalid input %d", rc);
+		return rc;
+	}
+	addr = soc_info->reg_map[0].mem_base;
+	size = resource_size(soc_info->mem_block[0]);
+	rc = cam_csiphy_io_dump(addr, (size >> 2), soc_info->index);
+	if (rc < 0) {
+		CAM_ERR(CAM_CSIPHY, "generating dump failed %d", rc);
+		return rc;
+	}
+	return rc;
+}
+
+int32_t cam_csiphy_common_status_reg_dump(struct csiphy_device *csiphy_dev)
+{
+	struct csiphy_reg_parms_t *csiphy_reg = NULL;
+	int32_t                    rc = 0;
+	resource_size_t            size = 0;
+	void __iomem              *phy_base = NULL;
+	int                        reg_id = 0;
+	uint32_t                   val, status_reg;
+
+	if (!csiphy_dev) {
+		rc = -EINVAL;
+		CAM_ERR(CAM_CSIPHY, "invalid input %d", rc);
+		return rc;
+	}
+
+	csiphy_reg = &csiphy_dev->ctrl_reg->csiphy_reg;
+	phy_base = csiphy_dev->soc_info.reg_map[0].mem_base;
+	status_reg = csiphy_reg->mipi_csiphy_interrupt_status0_addr;
+	size = csiphy_reg->csiphy_num_common_status_regs;
+
+	CAM_INFO(CAM_CSIPHY, "PHY base addr=%pK offset=0x%x size=%u",
+		phy_base, status_reg, csiphy_reg->csiphy_num_common_status_regs);
+
+	if (phy_base != NULL) {
+		for (reg_id = 0; reg_id < size; reg_id++) {
+			val = cam_io_r(phy_base + status_reg + (0x4 * reg_id));
+
+			CAM_INFO(CAM_CSIPHY, "CSIPHY%d_COMMON_STATUS%u = 0x%x",
+				csiphy_dev->soc_info.index, reg_id, val);
 		}
 	} else {
 		rc = -EINVAL;

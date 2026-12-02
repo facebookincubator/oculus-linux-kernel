@@ -1,0 +1,11 @@
+config THERMAL_VIRTUAL_SENSOR
+	tristate "Meta thermal virtual sensor driver"
+	default m
+	help
+	  Registers a DT-described thermal zone whose temperature is a linear
+	  combination of other thermal zones, used to estimate a skin
+	  temperature that no physical thermistor measures directly. Separate
+	  charging and discharging fits are blended across a transition window
+	  so the reported temperature does not step when the charger is
+	  attached or removed. Bound by DT compatible
+	  "meta,thermal-virtual-sensor".

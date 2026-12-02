@@ -101,6 +101,14 @@ void walt_init_background_tg(struct task_group *tg)
 	wtg->scx_switch = false;
 }
 
+void walt_init_dynamic_tg(struct task_group *tg, int group_type)
+{
+	struct walt_task_group *wtg = (struct walt_task_group *) tg->android_vendor_data1;
+
+	walt_init_tg(tg);
+	wtg->group_type = group_type;
+}
+
 /*
  * Scheduler boost type and boost policy might at first seem unrelated,
  * however, there exists a connection between them that will allow us

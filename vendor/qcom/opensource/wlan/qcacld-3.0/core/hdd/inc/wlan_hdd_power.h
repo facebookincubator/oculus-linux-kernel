@@ -705,4 +705,20 @@ void hdd_enable_icmp_offload(struct hdd_adapter *adapter,
 {}
 #endif /* FEATURE_ICMP_OFFLOAD */
 
+/**
+ * hdd_start_dhcp_ind() - API to start DHCP sequence
+ * @adapter: Adapter on which DHCP needs to be started
+ *
+ * Return: None
+ */
+void hdd_start_dhcp_ind(struct hdd_adapter *adapter);
+
+/**
+ * hdd_stop_dhcp_ind() - API to stop DHCP sequence
+ * @adapter: Adapter on which DHCP needs to be stopped
+ *
+ * Return: None
+ */
+void hdd_stop_dhcp_ind(struct hdd_adapter *adapter);
+
 #endif /* __WLAN_HDD_POWER_H */

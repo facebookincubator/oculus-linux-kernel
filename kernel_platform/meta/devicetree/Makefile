@@ -46,7 +46,8 @@ SOLVANG_BOARDS += \
 		 solvang-ff-dvt1.0.2-overlay.dtbo \
 		 solvang-ned-dvt1.0.0-overlay.dtbo \
 		 solvang-ned-dvt1.0.1-overlay.dtbo \
-		 solvang-ned-dvt1.0.2-overlay.dtbo
+		 solvang-ned-dvt1.0.2-overlay.dtbo \
+		 solvang-ff-pvt1.0.0-overlay.dtbo
 
 solvang-dtb-$(CONFIG_SOLVANG) += \
 	$(call add-overlays, $(SOLVANG_BOARDS),$(SOLVANG_BASE_DTB))

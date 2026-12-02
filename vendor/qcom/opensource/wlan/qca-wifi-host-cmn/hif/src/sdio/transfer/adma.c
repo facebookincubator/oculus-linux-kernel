@@ -215,7 +215,14 @@ struct hif_sdio_device *dev,
 uint8_t pipeid
 )
 {
-	struct hif_sdio_dev *pdev = dev->HIFDevice;
+	struct hif_sdio_dev *pdev;
+
+	if (!dev)
+		return NULL;
+
+	pdev = dev->HIFDevice;
+	if (!pdev)
+		return NULL;
 
 	HIF_ENTER();
 
@@ -592,6 +599,7 @@ hif_read_write(struct hif_sdio_dev *dev,
 	qdf_nbuf_t nbuf;
 	int ret = 0, payload_len = 0;
 	unsigned char *buffer = (unsigned char *)cbuffer;
+	struct hif_async_ctx *async_ctx = NULL;
 
 	if (!dev || !sdio_al_ch_handle) {
 		hif_err("Device = %pK, addr = %lu", dev, sdio_al_ch_handle);
@@ -654,16 +662,26 @@ hif_read_write(struct hif_sdio_dev *dev,
 			rx_comp(device->hif_callbacks.Context, nbuf, 0);
 		}
 	} else {
+		async_ctx = qdf_mem_malloc(sizeof(struct hif_async_ctx));
+		if (!async_ctx) {
+			hif_err("Failed to alloc async ctx");
+				hif_free_bus_request(dev, bus_req);
+				return QDF_STATUS_E_NOMEM;
+			}
+		async_ctx->bus_req = bus_req;
+		async_ctx->ctx = context;
+
 		ret = sdio_al_queue_transfer_async(ch,
 						   dir,
 						   bus_req->buffer,
 						   bus_req->length,
 						   1, /* higher priority */
-						   (void *)bus_req);
+						   (void *)async_ctx);
 		if (ret) {
 			status = QDF_STATUS_E_FAILURE;
 			hif_err("ASYNC REQ fail ret: %d for len: %d ch: %d",
 				ret, length, ch->channel_id);
+			qdf_mem_free(async_ctx);
 			hif_free_bus_request(dev, bus_req);
 		} else {
 			status = QDF_STATUS_E_PENDING;
@@ -684,8 +702,18 @@ void ul_xfer_cb(struct sdio_al_channel_handle *ch_handle,
 		struct sdio_al_xfer_result *result,
 		void *ctx)
 {
-	struct bus_request *req = (struct bus_request *)ctx;
+	struct hif_async_ctx *ul_ctx = (struct hif_async_ctx *)ctx;
+	struct hif_sendContext *sctx;
+	struct bus_request *bus_req;
 	struct hif_sdio_dev *dev;
+
+	if (!ul_ctx) {
+		hif_err("Async ul ctx NULL!!!");
+		return;
+	}
+
+	bus_req = ul_ctx->bus_req;
+	sctx = (struct hif_sendContext *)ul_ctx->ctx;
 
 	if (!ch_handle || !result) {
 		hif_err("Invalid args");
@@ -695,16 +723,29 @@ void ul_xfer_cb(struct sdio_al_channel_handle *ch_handle,
 
 	dev = (struct hif_sdio_dev *)ch_handle->priv;
 
-	if (result->xfer_status) {
-		req->status = QDF_STATUS_E_FAILURE;
-		hif_err("ASYNC Tx failed status: %d", result->xfer_status);
-	} else {
-		req->status = QDF_STATUS_SUCCESS;
+	if (!dev) {
+		hif_err("dev is NULL\n");
+		if (sctx->bNewAlloc) {
+			qdf_nbuf_free(sctx->netbuf);
+			qdf_mem_free(sctx);
+		} else {
+			qdf_nbuf_free(sctx->netbuf);
+		}
+		qdf_mem_free(ul_ctx);
+		return;
 	}
 
-	dev->htc_callbacks.rw_compl_handler(req->context, req->status);
+	if (result->xfer_status) {
+		bus_req->status = QDF_STATUS_E_FAILURE;
+		hif_err("ASYNC Tx failed status: %d", result->xfer_status);
+	} else {
+		bus_req->status = QDF_STATUS_SUCCESS;
+	}
 
-	hif_free_bus_request(dev, req);
+	dev->htc_callbacks.rw_compl_handler(bus_req->context, bus_req->status);
+
+	hif_free_bus_request(dev, bus_req);
+	qdf_mem_free(ul_ctx);
 }
 
 /**
@@ -778,14 +819,19 @@ void dl_xfer_cb(struct sdio_al_channel_handle *ch_handle,
 	uint16_t payload_len = 0;
 	struct hif_sdio_dev *dev;
 	struct hif_sdio_device *device;
-	struct bus_request *bus_req = (struct bus_request *)ctx;
 	QDF_STATUS (*rx_completion)(void *, qdf_nbuf_t, uint8_t);
+	struct hif_async_ctx *dl_ctx = (struct hif_async_ctx *)ctx;
+	qdf_nbuf_t dl_nbuf;
+	struct bus_request *bus_req;
 
-	if (!bus_req) {
-		hif_err("Bus Req NULL!!!");
+	if (!dl_ctx) {
+		hif_err("Async dl ctx NULL!!!");
 		qdf_assert_always(0);
 		return;
 	}
+
+	bus_req = dl_ctx->bus_req;
+	dl_nbuf = (qdf_nbuf_t)dl_ctx->ctx;
 
 	if (!ch_handle || !result) {
 		hif_err("Invalid args %pK %pK", ch_handle, result);
@@ -797,8 +843,7 @@ void dl_xfer_cb(struct sdio_al_channel_handle *ch_handle,
 
 	if (!dev) {
 		hif_err("dev is NULL\n");
-		qdf_nbuf_free((qdf_nbuf_t)bus_req->context);
-		return;
+		goto buff_free;
 	}
 
 	if (result->xfer_status) {
@@ -883,9 +928,9 @@ void dl_xfer_cb(struct sdio_al_channel_handle *ch_handle,
 	}
 
 exit:
-	if (bus_req) {
-		if (bus_req->context)
-			qdf_nbuf_free((qdf_nbuf_t)bus_req->context);
+	if (dev)
 		hif_free_bus_request(dev, bus_req);
-	}
+buff_free:
+	qdf_nbuf_free(dl_nbuf);
+	qdf_mem_free(dl_ctx);
 }

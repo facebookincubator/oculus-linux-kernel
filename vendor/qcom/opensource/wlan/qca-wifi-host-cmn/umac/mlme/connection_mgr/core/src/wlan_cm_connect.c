@@ -34,6 +34,7 @@
 #endif
 #include <wlan_utility.h>
 #include <wlan_mlo_mgr_sta.h>
+#include <wlan_mlme_main.h>
 
 static void
 cm_fill_failure_resp_from_cm_id(struct cnx_mgr *cm_ctx,
@@ -2529,12 +2530,62 @@ cm_allocate_and_copy_ies_and_keys(struct wlan_cm_connect_req *target,
 	return QDF_STATUS_SUCCESS;
 }
 
+struct cm_akm_suite_fw_mapping {
+	uint32_t akm_suite;
+	uint8_t fw_akm;
+};
+
+static const struct cm_akm_suite_fw_mapping cm_akm_suite_fw_map[] = {
+	{ WLAN_CRYPTO_KEY_MGMT_SAE_EXT_KEY, AKM_SAE_EXT },
+};
+
+/**
+ * cm_filter_fw_unsupported_akms() - Filter FW unsupported AKMs
+ * @psoc: psoc object
+ * @connect_req: Connection request structure
+ *
+ * Return: QDF_STATUS_SUCCESS if filtering is successful,
+ *         QDF_STATUS_E_CANCELED if no AKM remains after filtering
+ */
+static QDF_STATUS
+cm_filter_fw_unsupported_akms(struct wlan_objmgr_psoc *psoc,
+			      struct cm_connect_req *connect_req)
+{
+	uint8_t i;
+
+	for (i = 0; i < QDF_ARRAY_SIZE(cm_akm_suite_fw_map); i++) {
+		if (!QDF_HAS_PARAM(connect_req->req.crypto.akm_suites,
+				   cm_akm_suite_fw_map[i].akm_suite))
+			continue;
+
+		if (wlan_mlme_is_fw_akm_supported(psoc,
+						  cm_akm_suite_fw_map[i].fw_akm))
+			continue;
+
+		mlme_info("AKM suite %d not supported by FW, filtering from connect req akm_suites 0x%x",
+			  cm_akm_suite_fw_map[i].akm_suite,
+			  connect_req->req.crypto.akm_suites);
+		QDF_CLEAR_PARAM(connect_req->req.crypto.akm_suites,
+				cm_akm_suite_fw_map[i].akm_suite);
+
+		if (!connect_req->req.crypto.akm_suites) {
+			mlme_err("No AKMs remain after filtering unsupported AKM suite %d",
+				 cm_akm_suite_fw_map[i].akm_suite);
+			return QDF_STATUS_E_CANCELED;
+		}
+	}
+
+	return QDF_STATUS_SUCCESS;
+}
+
 QDF_STATUS cm_connect_start_req(struct wlan_objmgr_vdev *vdev,
 				struct wlan_cm_connect_req *req)
 {
 	struct cnx_mgr *cm_ctx;
 	struct cm_req *cm_req;
 	struct cm_connect_req *connect_req;
+	struct wlan_objmgr_pdev *pdev;
+	struct wlan_objmgr_psoc *psoc;
 	QDF_STATUS status;
 
 	cm_ctx = cm_get_cm_ctx(vdev);
@@ -2545,21 +2596,13 @@ QDF_STATUS cm_connect_start_req(struct wlan_objmgr_vdev *vdev,
 		   "cancelling any ongoing scan synchronously",
 		   req->ssid.length, req->ssid.ssid);
 
-	/*
-	 * Cancel any ongoing scan synchronously before proceeding with the
-	 * connection request. The synchronous variant (cm_vdev_scan_cancel_sync)
-	 * blocks until the scan module confirms the scan is fully stopped,
-	 * eliminating the race condition where the connection attempt starts
-	 * while a scan is still in progress.
-	 *
-	 * This is safe here because cm_connect_start_req() is called from the
-	 * OSIF/upper-layer context, NOT from within the scheduler/serialization
-	 * thread. Do NOT use cm_vdev_scan_cancel_sync() from any path that
-	 * runs inside the scheduler thread (e.g., SM callbacks) as it will
-	 * deadlock.
-	 */
-	cm_vdev_scan_cancel_sync(wlan_vdev_get_pdev(cm_ctx->vdev),
-				 cm_ctx->vdev);
+ /*
+  * Cancel all scans on the pdev (not just this vdev) before starting
+  * connection. This prevents long-duration scans on other vdevs
+  * (e.g., P2P-ROC) from blocking the VDEV_START critical channel
+  * request, which can cause timeouts and crashes.
+  */
+ cm_pdev_scan_cancel(wlan_vdev_get_pdev(cm_ctx->vdev), cm_ctx->vdev);
 
 	mlme_debug("Scan cancel complete, proceeding with connect "
 		   "request allocation");
@@ -2584,6 +2627,16 @@ QDF_STATUS cm_connect_start_req(struct wlan_objmgr_vdev *vdev,
 		goto err;
 
 	cm_set_crypto_params_from_ie(&connect_req->req);
+	pdev = wlan_vdev_get_pdev(vdev);
+	if (pdev) {
+		psoc = wlan_pdev_get_psoc(pdev);
+		if (psoc) {
+			status = cm_filter_fw_unsupported_akms(psoc,
+							       connect_req);
+			if (QDF_IS_STATUS_ERROR(status))
+				goto err;
+		}
+	}
 
 	if (!wlan_vdev_mlme_is_mlo_link_vdev(vdev))
 		cm_teardown_tdls(vdev);

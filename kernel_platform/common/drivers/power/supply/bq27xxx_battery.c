@@ -47,6 +47,7 @@
 #include <linux/i2c.h>
 #include <linux/module.h>
 #include <linux/mutex.h>
+#include <linux/notifier.h>
 #include <linux/param.h>
 #include <linux/jiffies.h>
 #include <linux/workqueue.h>
@@ -1267,6 +1268,10 @@ enum {
 	CURRENT_SIMUL,
 	GAUGING_STATUS_FC,
 	BQ_TIMESTAMP,
+	REG_SEL,
+	REG_VAL,
+	MAC_CMD,
+	MAC_DATA,
 };
 
 /**
@@ -1320,6 +1325,90 @@ static unsigned int poll_interval = 360;
 module_param_cb(poll_interval, &param_ops_poll_interval, &poll_interval, 0644);
 MODULE_PARM_DESC(poll_interval,
 		 "battery poll interval in seconds - 0 disables polling");
+
+static BLOCKING_NOTIFIER_HEAD(bq27xxx_comm_fault_notifier_list);
+
+/*
+ * Debounces whole polls (transfers are already retried by the bus glue). Keep it
+ * low -- detection latency is this many poll_intervals, and CRD 6.13 is timed
+ * from the moment comms are cut.
+ */
+static unsigned int comm_fault_threshold = 2;
+module_param(comm_fault_threshold, uint, 0644);
+MODULE_PARM_DESC(comm_fault_threshold,
+		 "consecutive failed polls before a gauge comms fault is reported");
+
+int bq27xxx_register_comm_fault_notifier(struct notifier_block *nb)
+{
+	return blocking_notifier_chain_register(&bq27xxx_comm_fault_notifier_list,
+						nb);
+}
+EXPORT_SYMBOL_GPL(bq27xxx_register_comm_fault_notifier);
+
+int bq27xxx_unregister_comm_fault_notifier(struct notifier_block *nb)
+{
+	return blocking_notifier_chain_unregister(&bq27xxx_comm_fault_notifier_list,
+						  nb);
+}
+EXPORT_SYMBOL_GPL(bq27xxx_unregister_comm_fault_notifier);
+
+/* Runs outside di->lock so subscribers can block (charge stop is a glink call). */
+static void bq27xxx_battery_comm_fault_work(struct work_struct *work)
+{
+	struct bq27xxx_device_info *di =
+		container_of(work, struct bq27xxx_device_info, comm_fault_work);
+	struct bq27xxx_comm_fault_info info;
+	bool faulted;
+
+	mutex_lock(&di->lock);
+	faulted = di->comm_faulted;
+	info.name = di->name;
+	info.psy = di->bat;
+	info.err = di->comm_fault_err;
+	info.consecutive_failures = di->comm_fault_last_count;
+	mutex_unlock(&di->lock);
+
+	blocking_notifier_call_chain(&bq27xxx_comm_fault_notifier_list,
+				     faulted ? BQ27XXX_COMM_FAULT_DETECTED :
+					       BQ27XXX_COMM_FAULT_CLEARED,
+				     &info);
+}
+
+/*
+ * @err is the FLAGS read result -- first register of every poll, so it stands
+ * in for link health.
+ */
+static void bq27xxx_battery_check_comm_fault(struct bq27xxx_device_info *di,
+					     int err)
+{
+	unsigned int fail_count;
+	bool faulted;
+
+	if (err >= 0) {
+		/* Sample before clearing: CLEARED reports the outage length. */
+		fail_count = di->comm_fail_count;
+		di->comm_fail_count = 0;
+		faulted = false;
+	} else {
+		fail_count = ++di->comm_fail_count;
+		if (fail_count < comm_fault_threshold)
+			return;
+		faulted = true;
+	}
+
+	if (di->comm_faulted == faulted)
+		return;
+
+	di->comm_faulted = faulted;
+	di->comm_fault_err = faulted ? err : 0;
+	di->comm_fault_last_count = fail_count;
+
+	dev_err(di->dev, "gauge comms %s (err %d, %u consecutive failed polls)\n",
+		faulted ? "lost" : "restored", err, fail_count);
+
+	if (!di->removed)
+		schedule_work(&di->comm_fault_work);
+}
 
 /*
  * Common code for BQ27xxx devices
@@ -2219,6 +2308,12 @@ static void bq27xxx_battery_update_unlocked(struct bq27xxx_device_info *di)
 	cache.flags = bq27xxx_read(di, BQ27XXX_REG_FLAGS, has_singe_flag);
 	if (di->chip == BQ27000 && (cache.flags & 0xff) == 0xff)
 		cache.flags = -ENODEV; /* bq27000 hdq read error */
+
+	if (di->comm_fault_inject)
+		cache.flags = -ETIMEDOUT;
+
+	bq27xxx_battery_check_comm_fault(di, cache.flags);
+
 	if (cache.flags >= 0) {
 		cache.capacity = bq27xxx_battery_read_soc(di);
 
@@ -2361,31 +2456,59 @@ static int bq27xxx_simple_value(int value,
 	return 0;
 }
 
+/* True for AltManufacturerAccess commands whose block is a single LE scalar
+ * (emit MSB-first to match bqStudio .gg hex). FirmwareVersion (0x02) is
+ * multi-field and excluded on purpose.
+ */
+static bool bq27z561_mac_field_is_scalar(u16 mac_command)
+{
+	switch (mac_command) {
+	case BQ27Z561_MAC_CMD_DT:	/* Device Type           */
+	case BQ27Z561_MAC_CMD_HV:	/* Hardware Version      */
+	case BQ27Z561_MAC_CMD_IFS:	/* Instruction Flash Sig */
+	case BQ27Z561_MAC_CMD_SDFS:	/* Static DF Signature   */
+	case BQ27Z561_MAC_CMD_CID:	/* Chemical ID           */
+	case BQ27Z561_MAC_CMD_SCDFS:	/* Static Chem DF Sig    */
+	case BQ27Z561_MAC_CMD_ADFS:	/* All DF Signature      */
+	case BQ27Z561_MAC_CMD_SN:	/* Serial Number (2B word)*/
+	case BQ27Z561_MAC_CMD_MD:	/* Mfg Date (packed 2B)   */
+		return true;
+	default:
+		return false;
+	}
+}
+
 static int bq27z561_mac_data_to_str(struct bq27xxx_device_info *di,
 				u16 mac_command, char *src, size_t src_len,
 				char *dest, int dest_len)
 {
-	char pbuf[10];
 	int i;
-	int str_len;
+	int str_len = 0;
 
-	if (!src_len || (src_len > BQ27Z561_MAC_BLOCK_LEN))
+	if (dest_len <= 0 || !src_len || (src_len > BQ27Z561_MAC_BLOCK_LEN))
 		return -EINVAL;
 
-	memset(dest, '\0', dest_len);
 	if (mac_command == BQ27Z561_MAC_CMD_DN ||
 			mac_command == BQ27Z561_MAC_CMD_DC ||
 			mac_command == BQ27Z561_MAC_CMD_MN) {
-		str_len = snprintf(dest, dest_len, "%s\n", src);
+		/* ASCII name field: emit as-is */
+		str_len = scnprintf(dest, dest_len, "%s\n", src);
+	} else if (bq27z561_mac_field_is_scalar(mac_command)) {
+		/* Single LE scalar on the wire (SLUUD50 Sec 16.1, LSB first);
+		 * emit MSB-first so printed hex matches the bqStudio value.
+		 */
+		str_len = scnprintf(dest, dest_len, "0x");
+		for (i = (int)src_len - 1; i >= 0; i--)
+			str_len += scnprintf(dest + str_len, dest_len - str_len,
+					"%02X", (u8)src[i]);
+		str_len += scnprintf(dest + str_len, dest_len - str_len, "\n");
 	} else {
-		str_len = snprintf(dest, dest_len, "0x:%02X", src[0]);
-		for (i = 1; i < src_len; i++) {
-			memset(pbuf, '\0', sizeof(pbuf));
-			snprintf(pbuf, sizeof(pbuf) - 1, "%02X", src[i]);
-			str_len += strlcat(dest, pbuf, dest_len);
-		}
-		strlcat(dest, "\n", dest_len);  // Add newline character to end
-		str_len++;
+		/* Multi-field block: leave in wire (LE) order */
+		str_len = scnprintf(dest, dest_len, "0x");
+		for (i = 0; i < (int)src_len; i++)
+			str_len += scnprintf(dest + str_len, dest_len - str_len,
+					"%02X", (u8)src[i]);
+		str_len += scnprintf(dest + str_len, dest_len - str_len, "\n");
 	}
 
 	return str_len;
@@ -2678,8 +2801,69 @@ static ssize_t manufacturingInfo_show(struct device *dev,
 
 static DEVICE_ATTR_RO(manufacturingInfo);
 
+/*
+ * Fakes failed FLAGS reads, so the debounce and notifier run as on a real
+ * outage. Each write forces a poll: write 1 comm_fault_threshold times.
+ */
+static ssize_t comm_fault_inject_show(struct device *dev,
+				      struct device_attribute *attr, char *buf)
+{
+	struct power_supply *psy = dev_get_drvdata(dev);
+	struct bq27xxx_device_info *di = power_supply_get_drvdata(psy);
+	bool inject;
+
+	mutex_lock(&di->lock);
+	inject = di->comm_fault_inject;
+	mutex_unlock(&di->lock);
+
+	return sysfs_emit(buf, "%d\n", inject);
+}
+
+static ssize_t comm_fault_inject_store(struct device *dev,
+				       struct device_attribute *attr,
+				       const char *buf, size_t count)
+{
+	struct power_supply *psy = dev_get_drvdata(dev);
+	struct bq27xxx_device_info *di = power_supply_get_drvdata(psy);
+	bool inject;
+	int ret;
+
+	ret = kstrtobool(buf, &inject);
+	if (ret < 0)
+		return ret;
+
+	mutex_lock(&di->lock);
+	di->comm_fault_inject = inject;
+	mutex_unlock(&di->lock);
+
+	bq27xxx_battery_update(di);
+
+	return count;
+}
+
+static DEVICE_ATTR_RW(comm_fault_inject);
+
+/* Debounced comms state. */
+static ssize_t comm_fault_show(struct device *dev,
+			       struct device_attribute *attr, char *buf)
+{
+	struct power_supply *psy = dev_get_drvdata(dev);
+	struct bq27xxx_device_info *di = power_supply_get_drvdata(psy);
+	bool faulted;
+
+	mutex_lock(&di->lock);
+	faulted = di->comm_faulted;
+	mutex_unlock(&di->lock);
+
+	return sysfs_emit(buf, "%d\n", faulted);
+}
+
+static DEVICE_ATTR_RO(comm_fault);
+
 static struct attribute *bq27xxx_battery_sysfs_attrs[] = {
 	&dev_attr_manufacturingInfo.attr,
+	&dev_attr_comm_fault.attr,
+	&dev_attr_comm_fault_inject.attr,
 	NULL,
 };
 
@@ -3041,12 +3225,12 @@ static ssize_t bq27xxx_show(struct device *dev,
 		break;
 	case QMAX:
 		ret = bq27z561_read_mac_field(di, BQ27Z561_MAC_CMD_ITSTATUS3,
-				0, 4, false, &val);
+				0, 2, false, &val);
 		count = ret < 0 ? ret : scnprintf(buf, PAGE_SIZE, "%d\n", val);
 		break;
 	case RAW_DOD0:
 		ret = bq27z561_read_mac_field(di, BQ27Z561_MAC_CMD_ITSTATUS3,
-				12, 4, false, &val);
+				12, 2, false, &val);
 		count = ret < 0 ? ret : scnprintf(buf, PAGE_SIZE, "%d\n", val);
 		break;
 	case DOD0_0:
@@ -3066,23 +3250,23 @@ static ssize_t bq27xxx_show(struct device *dev,
 		break;
 	case COMPRES:
 		ret = bq27z561_read_mac_field(di, BQ27Z561_MAC_CMD_ITSTATUS1,
-				18, 4, true, &val);
+				18, 2, true, &val);
 		count = ret < 0 ? ret : scnprintf(buf, PAGE_SIZE, "%d\n", val);
 		break;
 	case VOLTAGE_SIMUL:
 		ret = bq27z561_read_mac_field(di, BQ27Z561_MAC_CMD_DASTATUS1,
-				0, 4, false, &val);
+				0, 2, false, &val);
 		count = ret < 0 ? ret : scnprintf(buf, PAGE_SIZE, "%d\n", val);
 		break;
 	case CURRENT_SIMUL:
 		ret = bq27z561_read_mac_field(di, BQ27Z561_MAC_CMD_DASTATUS1,
-				12, 4, true, &val);
+				12, 2, true, &val);
 		count = ret < 0 ? ret : scnprintf(buf, PAGE_SIZE, "%d\n", val);
 		break;
 	case GAUGING_STATUS_FC:
 		/* Full-charge flag is bit 1 of the gauging-status word. */
 		ret = bq27z561_read_mac_field(di, BQ27Z561_MAC_CMD_GS,
-				0, 4, false, &val);
+				0, 2, false, &val);
 		count = ret < 0 ? ret
 				: scnprintf(buf, PAGE_SIZE, "%d\n", (val >> 1) & 0x1);
 		break;
@@ -3100,6 +3284,116 @@ static ssize_t bq27xxx_show(struct device *dev,
 					((u32)(ts_upper & 0xFFFF) << 16) |
 					(u32)(ts_lower & 0xFFFF));
 		break;
+	}
+	return count;
+}
+
+/*
+ * Generic raw-access sysfs handlers.
+ *
+ * Two independent channels, matching the classic debug "address/data" idiom:
+ *
+ *   Register channel:
+ *     reg_sel  (rw) - latch a standard register address into di->reg_addr
+ *     reg_val  (rw) - read/write a word at the latched register address
+ *
+ *   ManufacturerAccess (MAC) channel:
+ *     mac_cmd  (rw) - latch a 16-bit MAC sub-command into di->reg_data
+ *     mac_data (ro) - read back the 32-byte MAC block for the latched command,
+ *                     emitted as a hex string
+ *
+ */
+static ssize_t bq27xxx_raw_show(struct device *dev,
+				struct device_attribute *dattr, char *buf)
+{
+	struct i2c_client *client = to_i2c_client(dev->parent);
+	struct bq27xxx_device_info *di = i2c_get_clientdata(client);
+	struct bq27xxx_attribute *attr =
+		container_of(dattr, struct bq27xxx_attribute, dattr);
+	u32 id = attr->id;
+	char mac_buf[BQ27Z561_MAC_BLOCK_LEN];
+	ssize_t count = 0;
+	int ret, val, i;
+
+	switch (id) {
+	case REG_SEL:
+		mutex_lock(&di->lock);
+		ret = sysfs_emit(buf, "0x%02x\n", di->reg_addr);
+		mutex_unlock(&di->lock);
+		return ret;
+	case REG_VAL:
+		mutex_lock(&di->lock);
+		val = bq27z561_battery_read_reg(di, di->reg_addr);
+		mutex_unlock(&di->lock);
+		if (val < 0)
+			return val;
+		return sysfs_emit(buf, "0x%04x\n", (u16)val);
+	case MAC_CMD:
+		mutex_lock(&di->lock);
+		ret = sysfs_emit(buf, "0x%04x\n", di->reg_data);
+		mutex_unlock(&di->lock);
+		return ret;
+	case MAC_DATA:
+		mutex_lock(&di->lock);
+		ret = bq27z561_battery_read_mac_block(di, di->reg_data,
+				mac_buf, sizeof(mac_buf));
+		mutex_unlock(&di->lock);
+		if (ret < 0)
+			return ret;
+		/* clamp to the buffer in case the gauge reports a bogus length */
+		if (ret > (int)sizeof(mac_buf))
+			ret = (int)sizeof(mac_buf);
+		for (i = 0; i < ret; i++)
+			count += sysfs_emit_at(buf, count, "%02X",
+					(u8)mac_buf[i]);
+		count += sysfs_emit_at(buf, count, "\n");
+		return count;
+	}
+	return -EINVAL;
+}
+
+static ssize_t bq27xxx_raw_store(struct device *dev,
+				struct device_attribute *dattr,
+				const char *buf, size_t count)
+{
+	struct i2c_client *client = to_i2c_client(dev->parent);
+	struct bq27xxx_device_info *di = i2c_get_clientdata(client);
+	struct bq27xxx_attribute *attr =
+		container_of(dattr, struct bq27xxx_attribute, dattr);
+	u32 id = attr->id;
+	u32 value;
+	int ret;
+
+	ret = kstrtou32(buf, 0, &value);
+	if (ret < 0)
+		return ret;
+
+	switch (id) {
+	case REG_SEL:
+		if (value > 0xff)
+			return -EINVAL;
+		mutex_lock(&di->lock);
+		di->reg_addr = (u8)value;
+		mutex_unlock(&di->lock);
+		break;
+	case REG_VAL:
+		if (value > 0xffff)
+			return -EINVAL;
+		mutex_lock(&di->lock);
+		ret = bq27z561_battery_write_reg(di, di->reg_addr, (u16)value);
+		mutex_unlock(&di->lock);
+		if (ret < 0)
+			return ret;
+		break;
+	case MAC_CMD:
+		if (value > 0xffff)
+			return -EINVAL;
+		mutex_lock(&di->lock);
+		di->reg_data = (u16)value;
+		mutex_unlock(&di->lock);
+		break;
+	default:
+		return -EINVAL;
 	}
 	return count;
 }
@@ -3326,6 +3620,14 @@ static BQ27XXX_ATTR(gauging_status_fc, 0444,
 			bq27xxx_show, NULL, GAUGING_STATUS_FC, 0, 0);
 static BQ27XXX_ATTR(bq_timestamp, 0444,
 			bq27xxx_show, NULL, BQ_TIMESTAMP, 0, 0);
+static BQ27XXX_ATTR(reg_sel, 0644,
+			bq27xxx_raw_show, bq27xxx_raw_store, REG_SEL, 0, 0);
+static BQ27XXX_ATTR(reg_val, 0644,
+			bq27xxx_raw_show, bq27xxx_raw_store, REG_VAL, 0, 0);
+static BQ27XXX_ATTR(mac_cmd, 0644,
+			bq27xxx_raw_show, bq27xxx_raw_store, MAC_CMD, 0, 0);
+static BQ27XXX_ATTR(mac_data, 0444,
+			bq27xxx_raw_show, NULL, MAC_DATA, 0, 0);
 
 static struct attribute *bq27xxx_attrs[] = {
 	&bq27xxx_attr_at_rate.dattr.attr,
@@ -3439,6 +3741,10 @@ static struct attribute *bq27xxx_attrs[] = {
 	&bq27xxx_attr_current_simul.dattr.attr,
 	&bq27xxx_attr_gauging_status_fc.dattr.attr,
 	&bq27xxx_attr_bq_timestamp.dattr.attr,
+	&bq27xxx_attr_reg_sel.dattr.attr,
+	&bq27xxx_attr_reg_val.dattr.attr,
+	&bq27xxx_attr_mac_cmd.dattr.attr,
+	&bq27xxx_attr_mac_data.dattr.attr,
 	NULL
 };
 
@@ -3469,6 +3775,7 @@ int bq27xxx_battery_setup(struct bq27xxx_device_info *di)
 	int ret;
 
 	INIT_DELAYED_WORK(&di->work, bq27xxx_battery_poll);
+	INIT_WORK(&di->comm_fault_work, bq27xxx_battery_comm_fault_work);
 	mutex_init(&di->lock);
 	ret = devm_add_action_or_reset(di->dev, bq27xxx_battery_mutex_destroy,
 				       &di->lock);
@@ -3525,6 +3832,7 @@ void bq27xxx_battery_teardown(struct bq27xxx_device_info *di)
 	mutex_unlock(&di->lock);
 
 	cancel_delayed_work_sync(&di->work);
+	cancel_work_sync(&di->comm_fault_work);
 
 	bq27z561_remove_sysfs(di);
 }

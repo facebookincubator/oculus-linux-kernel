@@ -1199,7 +1199,7 @@ static void walt_can_migrate_task(void *unused, struct task_struct *p,
 		if (__uclamp_task_background(cpu_rq(dst_cpu)->curr) &&
 		    !__uclamp_task_background(p)) {
 			sd = rcu_dereference(cpu_rq(dst_cpu)->sd);
-			if (sd->nr_balance_failed < sd->cache_nice_tries) {
+			if (likely(sd) && sd->nr_balance_failed < sd->cache_nice_tries) {
 				/* allow can_migrate_task() aggressive load balance */
 				sd->nr_balance_failed = sd->cache_nice_tries + 1;
 			}
@@ -1432,10 +1432,12 @@ static void walt_sched_rebalance_domains(void *unused, struct rq *rq,
 	rcu_read_lock();
 	if (__uclamp_task_background(rq->curr)) {
 		sd = rcu_dereference(rq->sd);
-		if (sd->min_interval > sd->busy_factor)
-			sd->balance_interval = (sd->min_interval / sd->busy_factor);
-		else
-			sd->balance_interval = 1;
+		if (likely(sd)) {
+			if (sd->min_interval > sd->busy_factor)
+				sd->balance_interval = (sd->min_interval / sd->busy_factor);
+			else
+				sd->balance_interval = 1;
+		}
 	}
 	rcu_read_unlock();
 

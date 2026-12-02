@@ -40,7 +40,7 @@ static char help_message[] =
     "  4: Init Time Sync\n"
     "  5: Get SMC state\n"
     "  6: Get SMC Version\n"
-    "  r: Reset SMC subsystem\n"
+    "  7: recover SMC client call\n"
     "\n"
     "Example:\n"
     "  To enable BT_UWB, use the following command:\n"
@@ -91,9 +91,7 @@ static ssize_t smc_client_char_write(struct file *f, const char __user *buf,
         smc_time_sync();
         break;
     case 'r':
-        pr_debug("%s, received command ('%c') to reset SMC subsystem\n", __func__, cmnd);
-        if (reset_smc_subsystem())
-            pr_err(" Failed to reset SMC subsystem\n");
+        pr_err("%s: unsupported command ('%c')-SMC reset disabled\n", __func__, cmnd);
         break;
     case '5':
         pr_debug("%s, received command ('%c') to get SMC state\n", __func__, cmnd);
@@ -122,6 +120,12 @@ static ssize_t smc_client_char_write(struct file *f, const char __user *buf,
                 pr_err("Failed to get SMC version info: %d\n", ret);
             }
         }
+        break;
+
+    case '7':
+        pr_debug("%s, received command ('%c') to reset SMC subsystem\n", __func__, cmnd);
+        if (smc_recovery_api_for_client())
+            pr_err(" Failed to reset SMC subsystem\n");
         break;
 
     default:

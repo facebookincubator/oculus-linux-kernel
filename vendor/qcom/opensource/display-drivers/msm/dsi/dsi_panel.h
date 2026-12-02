@@ -62,6 +62,7 @@ enum dsi_backlight_type {
 
 enum bl_update_flag {
 	BL_UPDATE_DELAY_UNTIL_FIRST_FRAME,
+	BL_UPDATE_NO_UPDATE_ON_DISPLAY_STATE_CHANGE,
 	BL_UPDATE_NONE,
 };
 

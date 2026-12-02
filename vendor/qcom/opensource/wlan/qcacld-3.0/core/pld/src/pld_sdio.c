@@ -203,6 +203,48 @@ static void pld_sdio_crash_shutdown(struct sdio_func *sdio_func)
 
 #endif
 
+#ifdef FEATURE_RUNTIME_PM
+/**
+ * pld_sdio_runtime_suspend() - PM runtime suspend
+ * @pdev: SDIO device
+ *
+ * PM runtime suspend callback function.
+ *
+ * Return: int
+ */
+static int pld_sdio_runtime_suspend(struct device *dev)
+{
+	struct pld_context *pld_context;
+
+	pld_context = pld_get_global_context();
+	if (!pld_context || !pld_context->ops->runtime_suspend)
+		return -ENODEV;
+
+	return pld_context->ops->runtime_suspend(dev,
+						 PLD_BUS_TYPE_SDIO);
+}
+
+/**
+ * pld_sdio_runtime_resume() - PM runtime resume
+ * @pdev: SDIO device
+ *
+ * PM runtime resume callback function.
+ *
+ * Return: int
+ */
+static int pld_sdio_runtime_resume(struct device *dev)
+{
+	struct pld_context *pld_context;
+
+	pld_context = pld_get_global_context();
+	if (!pld_context || !pld_context->ops->runtime_resume)
+		return -ENODEV;
+
+	return pld_context->ops->runtime_resume(dev,
+						PLD_BUS_TYPE_SDIO);
+}
+#endif
+
 #ifdef CONFIG_PM
 /**
  * pld_sdio_suspend() - Suspend callback function for power management
@@ -219,6 +261,10 @@ static int pld_sdio_suspend(struct device *dev)
 	pm_message_t state = { .event = PM_EVENT_SUSPEND };
 
 	pld_context = pld_get_global_context();
+
+	if (!pld_context || !pld_context->ops->suspend)
+		return -ENODEV;
+
 	return pld_context->ops->suspend(dev,
 					 PLD_BUS_TYPE_SDIO, state);
 }
@@ -237,6 +283,10 @@ static int pld_sdio_resume(struct device *dev)
 	struct pld_context *pld_context;
 
 	pld_context = pld_get_global_context();
+
+	if (!pld_context || !pld_context->ops->resume)
+		return -ENODEV;
+
 	return pld_context->ops->resume(dev, PLD_BUS_TYPE_SDIO);
 }
 #endif
@@ -407,13 +457,15 @@ void pld_sdio_schedule_recovery_work(struct device *dev,
 static void pld_sdio_uevent(struct sdio_func *sdio_func, uint32_t status)
 {
 	struct pld_context *pld_context;
-	struct device *dev = &sdio_func->dev;
+	struct device *dev;
 	struct pld_uevent_data data = {0};
 
 	pld_context = pld_get_global_context();
 
-	if (!pld_context)
+	if (!pld_context || !sdio_func)
 		return;
+
+	dev = &sdio_func->dev;
 
 	switch (status) {
 	case CNSS_RECOVERY:
@@ -426,7 +478,7 @@ static void pld_sdio_uevent(struct sdio_func *sdio_func, uint32_t status)
 		goto out;
 	}
 
-	if (pld_context->ops->uevent)
+	if (pld_context->ops && pld_context->ops->uevent)
 		pld_context->ops->uevent(dev, &data);
 out:
 	return;
@@ -501,6 +553,10 @@ struct cnss_sdio_wlan_driver pld_sdio_ops = {
 #ifdef CONFIG_PM
 	.suspend    = pld_sdio_suspend,
 	.resume     = pld_sdio_resume,
+#endif
+#ifdef FEATURE_RUNTIME_PM
+	.runtime_suspend = pld_sdio_runtime_suspend,
+	.runtime_resume = pld_sdio_runtime_resume,
 #endif
 	.idle_shutdown = pld_sdio_idle_shutdown_cb,
 	.idle_restart = pld_sdio_idle_restart_cb,

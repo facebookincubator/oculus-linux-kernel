@@ -102,15 +102,20 @@ wlan_ftm_process_utf_event(struct wlan_objmgr_pdev *pdev,
 		ftm_pdev_obj->length = ftm_pdev_obj->offset;
 
 		/**
-		 * If the repsonse is for a command from FTM daemon,
-		 * send this repsonse data to cfg80211
+		 * If the response is for a command from FTM daemon,
+		 * send this response data to cfg80211
 		 */
 		if (ftm_pdev_obj->cmd_type == WIFI_FTM_CMD_NL80211) {
+			/*
+			 * Publishing wakes the client, which can submit its next
+			 * command before this handler returns. Retire this route
+			 * first so we cannot erase the next command's route.
+			 */
+			ftm_pdev_obj->cmd_type = WIFI_FTM_CMD_UNKNOWN;
 			if (wlan_cfg80211_ftm_rx_event(pdev, ftm_pdev_obj->data,
 				ftm_pdev_obj->length) != QDF_STATUS_SUCCESS) {
 				return QDF_STATUS_E_FAILURE;
 			}
-			ftm_pdev_obj->cmd_type = WIFI_FTM_CMD_UNKNOWN;
 		}
 	}
 

@@ -683,6 +683,7 @@ typedef  enum  {
      */
     WMI_SERVICE_IS_TARGET_IPA = 425,
     WMI_SERVICE_THERM_THROT_TX_CHAIN_MASK = 426, /*FW supports thermal throttling dynamic Tx ChainMask update */
+    WMI_SERVICE_VDEV_TRAFFIC_MONITORING = 466, /* FW supports traffic monitoring */
     /* FW supports CalDB transmission over WMI */
     WMI_SERVICE_CALDB_OVER_WMI = 507,
 

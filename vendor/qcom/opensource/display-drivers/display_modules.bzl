@@ -218,6 +218,7 @@ module_entry(
         ],
         "CONFIG_DRM_MSM": [
             "msm/msm_atomic.c",
+            "msm/sde/sde_disp_pwr_sync.c",
             "msm/msm_fb.c",
             "msm/msm_drv.c",
             "msm/msm_gem.c",

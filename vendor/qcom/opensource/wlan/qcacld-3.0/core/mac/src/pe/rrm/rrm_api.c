@@ -1559,7 +1559,7 @@ QDF_STATUS rrm_initialize(struct mac_context *mac)
 
 	qdf_mem_zero(pRRMCaps, sizeof(tRRMCaps));
 	pRRMCaps->LinkMeasurement = 1;
-	pRRMCaps->NeighborRpt = 1;
+	pRRMCaps->NeighborRpt = 0;
 	pRRMCaps->BeaconPassive = 1;
 	pRRMCaps->BeaconActive = 1;
 	pRRMCaps->BeaconTable = 1;

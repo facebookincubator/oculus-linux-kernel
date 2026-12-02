@@ -70,6 +70,13 @@ fi
 ################################################################################
 # Determine requested kernel target and variant
 
+unset KERNEL_OUTPUT_TARGET
+case "${TARGET_PRODUCT}" in
+  *_vendor)
+    KERNEL_OUTPUT_TARGET=${TARGET_PRODUCT}
+    ;;
+esac
+
 if [ -z "${KERNEL_TARGET}" ]; then
   case "${TARGET_PRODUCT}" in
     redacted_d)
@@ -86,6 +93,10 @@ if [ -z "${KERNEL_TARGET}" ]; then
       ;;
     solvang)
       KERNEL_TARGET=${1:-${TARGET_PRODUCT}}
+      ;;
+    *_vendor)
+      KERNEL_TARGET=${1:-${TARGET_PRODUCT}}
+      KERNEL_TARGET=${KERNEL_TARGET%*_vendor}
       ;;
     mfg_*)
       KERNEL_TARGET=${1:-${TARGET_PRODUCT#mfg_}}
@@ -118,7 +129,7 @@ esac
 
 export KERNEL_TARGET
 
-ANDROID_OUT=${ANDROID_BUILD_TOP}/out/target/product/${KERNEL_TARGET}
+ANDROID_OUT=${ANDROID_BUILD_TOP}/out/target/product/${KERNEL_OUTPUT_TARGET:-${KERNEL_TARGET}}
 
 if [ "${KERNEL_VARIANT}" == "gki" ]; then
   if [ "${PLATFORM_VERSION}" -ge 16 ]; then
@@ -156,7 +167,7 @@ if [ -z "${ANDROID_KERNEL_OUT}" ]; then
       ;;
     *)
       ANDROID_KERNEL_PREBUILTS=$(get_kernel_prebuilts_path)
-      ANDROID_OUT=${ANDROID_BUILD_TOP}/out/target/product/${KERNEL_TARGET}
+      ANDROID_OUT=${ANDROID_BUILD_TOP}/out/target/product/${KERNEL_OUTPUT_TARGET:-${KERNEL_TARGET}}
       ANDROID_KERNEL_BUILD_OUT=${ANDROID_OUT}/obj/KERNEL_OBJ/kernel
       ANDROID_KERNEL_OUT=${ANDROID_OUT}/kernel_prebuilts
       rm -rf ${ANDROID_KERNEL_OUT}

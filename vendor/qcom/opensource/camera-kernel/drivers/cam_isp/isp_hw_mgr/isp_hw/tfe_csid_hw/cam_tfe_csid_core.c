@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-only
 /*
  * Copyright (c) 2019-2021, The Linux Foundation. All rights reserved.
- * Copyright (c) 2025 Qualcomm Innovation Center, Inc. All rights reserved.
+ * Copyright (c) Qualcomm Technologies, Inc. and/or its subsidiaries.
  */
 
 #include <linux/iopoll.h>
@@ -914,6 +914,8 @@ static int cam_tfe_csid_enable_csi2(
 		csid_reg->csi2_reg->csi2_rx_phy_num_mask) << 20;
 	cam_io_w_mb(val, soc_info->reg_map[0].mem_base +
 		csid_reg->csi2_reg->csid_csi2_rx_cfg0_addr);
+	CAM_DBG(CAM_ISP, "CSID:%d csi2_rx_cfg0 val:0x%x",
+		csid_hw->hw_intf->hw_idx, val);
 
 	/* rx cfg1 */
 	val = (1 << csid_reg->csi2_reg->csi2_misr_enable_shift_val);
@@ -922,6 +924,8 @@ static int cam_tfe_csid_enable_csi2(
 	val |= 1;
 	cam_io_w_mb(val, soc_info->reg_map[0].mem_base +
 		csid_reg->csi2_reg->csid_csi2_rx_cfg1_addr);
+	CAM_DBG(CAM_ISP, "CSID:%d csi2_rx_cfg1 val:0x%x",
+		csid_hw->hw_intf->hw_idx, val);
 
 	/* Enable the CSI2 rx inerrupts */
 	val = TFE_CSID_CSI2_RX_INFO_RST_DONE |

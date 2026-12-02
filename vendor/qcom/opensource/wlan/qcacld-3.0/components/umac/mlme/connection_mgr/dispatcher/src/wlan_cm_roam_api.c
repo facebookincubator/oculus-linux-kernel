@@ -36,6 +36,7 @@
 #include "wlan_reg_ucfg_api.h"
 #include "wlan_connectivity_logging.h"
 #include <wlan_cp_stats_chipset_stats.h>
+#include "target_if.h"
 
 /* Support for "Fast roaming" (i.e., ESE, LFR, or 802.11r.) */
 #define BG_SCAN_OCCUPIED_CHANNEL_LIST_LEN 15
@@ -1633,6 +1634,16 @@ QDF_STATUS wlan_cm_rso_config_init(struct wlan_objmgr_vdev *vdev,
 
 	cfg_params->hi_rssi_scan_rssi_ub =
 		mlme_obj->cfg.lfr.roam_scan_hi_rssi_ub;
+	cfg_params->hbr_periodic_scan_enable =
+		mlme_obj->cfg.lfr.hbr_periodic_scan_enable;
+	cfg_params->hbr_periodic_rssi_delta =
+		mlme_obj->cfg.lfr.hbr_periodic_rssi_delta;
+	cfg_params->hbr_periodic_2g_scan_interval =
+		mlme_obj->cfg.lfr.hbr_periodic_2g_scan_interval;
+	cfg_params->hbr_periodic_5g_scan_interval =
+		mlme_obj->cfg.lfr.hbr_periodic_5g_scan_interval;
+	cfg_params->hbr_periodic_first_scan_interval =
+		mlme_obj->cfg.lfr.hbr_periodic_first_scan_interval;
 	cfg_params->roam_rssi_diff =
 		mlme_obj->cfg.lfr.roam_rssi_diff;
 	cfg_params->roam_rssi_diff_6ghz =
@@ -3710,4 +3721,18 @@ cm_cleanup_mlo_link(struct wlan_objmgr_vdev *vdev)
 		mlme_debug("Failed to post disconnect for link vdev");
 
 	return status;
+}
+
+bool wlan_cm_is_self_mld_roam_supported(struct wlan_objmgr_psoc *psoc)
+{
+	struct wmi_unified *wmi_handle;
+
+	wmi_handle = get_wmi_unified_hdl_from_psoc(psoc);
+	if (!wmi_handle) {
+		mlme_debug("Invalid WMI handle");
+		return false;
+	}
+
+	return wmi_service_enabled(wmi_handle,
+				   wmi_service_self_mld_roam_between_dbs_and_hbs);
 }

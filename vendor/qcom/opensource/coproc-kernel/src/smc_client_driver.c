@@ -1048,6 +1048,41 @@ int smc_ssr_powerup(void)
 	return 0;
 }
 
+int smc_recovery_api_for_client(void)
+{
+	int ret = 0, recovery_enabled = 0;
+
+	pr_info("%s received smc recovery from client", __func__);
+	if (!qcom_smc_dev) {
+		pr_err("%s Dev Node not initialized, SMC reset cannot be done", __func__);
+		return -ENODEV;
+	}
+
+	recovery_enabled = atomic_read(&qcom_smc_dev->recovery);
+	if (!recovery_enabled) {
+		pr_err("%s: recovery not enabled, triggering BUG for client request\n", __func__);
+		BUG_ON(!recovery_enabled);
+		return ret;
+	}
+
+	if (qcom_smc_dev->is_smc_ssr) {
+		pr_info("%s smc SSR is in progress...skip client request", __func__);
+		return ret;
+	}
+
+	if(atomic_read(&qcom_smc_dev->client_recovery)) {
+		pr_info("%s smc recovery from clients is already triggered and it is in progress...", __func__);
+		return ret;
+	}
+
+	atomic_set(&qcom_smc_dev->client_recovery, 1);
+	gpio_set_value(qcom_smc_dev->smc_gpios[PGOOD], 0);
+	gpio_set_value(qcom_smc_dev->smc_gpios[RESETB], 0);
+
+	return ret;
+}
+EXPORT_SYMBOL(smc_recovery_api_for_client);
+
 int reset_smc_subsystem(void)
 {
 	int ret = 0;
@@ -1401,6 +1436,7 @@ static void smc_up_notify_work(struct work_struct *work)
 	smc->is_smc_ssr = false;
 
 	setup_kbuf_and_notify_poll((char)SMC_STATE_EVENT, (char)QCOM_SMC_AFTER_POWERUP);
+	atomic_set(&qcom_smc_dev->client_recovery, 0);
 	return;
 }
 
@@ -1449,6 +1485,8 @@ static void smc_up_timeout_work(struct work_struct *work)
 			 */
 			pr_err("SMC bringup failed after %d retries, inducing BUG\n", SMC_UP_MAX_RETRIES);
 			atomic_set(&smc->recovery, 0);
+			if(atomic_read(&qcom_smc_dev->client_recovery))
+				atomic_set(&qcom_smc_dev->client_recovery, 0);
 			BUG();
 		}
 	}
@@ -1475,7 +1513,7 @@ static void smc_down_notify_work(struct work_struct *work)
 	queued = schedule_delayed_work(&qcom_smc_dev->smc_up_timeout_dwork, msecs_to_jiffies(SMC_UP_TIMEOUT_MS));
 	pr_err("smc_up_timeout_dwork on SSR path: %s\n", queued ? "scheduled" : "already pending");
 
-	if (atomic_read(&qcom_smc_dev->coredump)) {
+	if (atomic_read(&qcom_smc_dev->coredump) && !atomic_read(&qcom_smc_dev->client_recovery)) {
 		setup_kbuf_and_notify_poll((char)SMC_STATE_EVENT, (char)QCOM_SMC_RAM_DUMP);
 		notify_event_to_group(SMC_STATE_EVENT, QCOM_SMC_RAM_DUMP, NULL);
 		pr_err("Notify client to Collect DUMP as it's coredump is enabled.");
@@ -2000,6 +2038,7 @@ static int smc_client_driver_probe(struct platform_device *pdev)
 	atomic_set(&qcom_smc_t->smc_state, 0);
 	atomic_set(&qcom_smc_t->coredump, 0);
 	atomic_set(&qcom_smc_t->recovery, 0);
+	atomic_set(&qcom_smc_t->client_recovery, 0);
 	atomic_set(&qcom_smc_t->smc_up_retries, 0);
 	qcom_smc_t->is_smc_ssr = false;
 	smc_pdev = pdev;

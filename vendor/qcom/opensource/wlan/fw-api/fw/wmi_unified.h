@@ -717,6 +717,8 @@ typedef enum {
      */
     WMI_VDEV_REPORT_AP_OPER_BW_CMDID,
 
+    /** data traffic monitoring */
+    WMI_VDEV_TRAFFIC_MONITORING_CMDID,
 
     /* peer specific commands */
 
@@ -22128,6 +22130,22 @@ typedef struct {
     A_INT32 rssi_thresh_offset_5g;
     /** flags for WMI_ROAM_SCAN_RSSI_THRESHOLD Command */
     A_UINT32 flags; /* see WMI_ROAM_SCAN_RSSI_THRESHOLD_FLAG defs */
+
+    /* HBR (High-Band Roaming) periodic scan config */
+     /* hbr_periodic_roam_scan_enable:
+      * 0 -> legacy hi-RSSI only
+      * 1 -> activate HBR periodic scan
+      */
+    A_UINT32 hbr_periodic_roam_scan_enable;
+    /* min abs delta RSSI since last scan (default 5 dB) */
+    A_UINT32 hbr_periodic_rssi_delta;
+    /* periodic timer interval when connected on 2.4 GHz */
+    A_UINT32 hbr_periodic_2g_scan_interval_sec;
+    /* periodic timer interval when connected on 5 GHz */
+    A_UINT32 hbr_periodic_5g_scan_interval_sec;
+    /* Initial delay before the first HBR scan, in seconds. */
+    A_UINT32 hbr_periodic_first_scan_interval_sec;
+
     /* The TLVs will follow.
      * wmi_roam_scan_extended_threshold_param extended_param;
      * wmi_roam_earlystop_rssi_thres_param earlystop_param;
@@ -38104,6 +38122,7 @@ static INLINE A_UINT8 *wmi_id_to_name(A_UINT32 wmi_command)
         WMI_RETURN_STRING(WMI_CALDB_DOWNLOAD_CMDID);
         WMI_RETURN_STRING(WMI_WLAN_MODE_REQ_CMDID);
         WMI_RETURN_STRING(WMI_GET_CHIPSET_LOGGING_STATS_CMDID);
+	WMI_RETURN_STRING(WMI_VDEV_TRAFFIC_MONITORING_CMDID);
         WMI_RETURN_STRING(WMI_ATHDIAG_READ_WRITE_CMDID);
 
     }
@@ -49125,6 +49144,17 @@ typedef struct {
 
 /* ADD NEW DEFS HERE */
 
+typedef struct {
+    /** TLV tag and len; tag equals
+     * WMITLV_TAG_STRUC_wmi_vdev_traffic_monitoring_cmd_fixed_param */
+    A_UINT32 tlv_header;
+    /* VDEV identifier */
+    A_UINT32 vdev_id;
+    /** TX RX packet count threshold value */
+    A_UINT32 data_threshold;
+    /** duration of traffic monitoring, in unit of sec */
+    A_UINT32 traffic_monitoring_time;
+} wmi_vdev_traffic_monitoring_cmd_fixed_param;
 
 // {
 /*****************************************************************************

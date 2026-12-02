@@ -14,7 +14,6 @@
 #include "gnss/meta-gnss.dtsi"
 #include "st54/redacted_a-edb2.0-plus-st54-ese.dtsi"
 #include "st54/redacted_a-st54-nfc.dtsi"
-#include "redacted_a-mmwave.dtsi"
 #include "wlan/qcom-wlan/vienna-cnss.dtsi"
 
 &tlmm {
@@ -364,6 +363,18 @@
 			tx-ringbuffer-bytes = <512>;
 			rx-ringbuffer-bytes = <512>;
 		};
+		// SDL SESSION ID: 19 (0x0013)
+		// PI SERVICE ID: 158 (PI_IMU_CALIBRATION_SERVICE)
+		// One-way AP -> Alif. The payload is a fixed 112-byte imu_cal_blob plus
+		// the PI on-wire header, so 512 is already generous; it matches the
+		// firmware-side SDL_SESSION_BUF_DECLARE(soc_ap_afe_pi11, 512) in
+		// the firmware source.
+		session-pi-imu-calibration {
+			session-name = "session-pi-imu-calibration";
+			priority = <30>;
+			tx-ringbuffer-bytes = <512>;
+			rx-ringbuffer-bytes = <512>;
+		};
 	};
 };
 
@@ -458,6 +469,18 @@
 			qcom,glinkpkt-dev-name = "glink_pkt_wm_pi_shaihulud";
 			qcom,glinkpkt-fragmented-read;
 		};
+		qcom,glinkpkt-am-pi-powerstats {
+			qcom,glinkpkt-edge = "am";
+			qcom,glinkpkt-ch-name = "am-pi-powerstats";
+			qcom,glinkpkt-dev-name = "glink_pkt_am_pi_powerstats";
+			qcom,glinkpkt-fragmented-read;
+		};
+		qcom,glinkpkt-wm-pi-powerstats {
+			qcom,glinkpkt-edge = "wm";
+			qcom,glinkpkt-ch-name = "wm-pi-powerstats";
+			qcom,glinkpkt-dev-name = "glink_pkt_wm_pi_powerstats";
+			qcom,glinkpkt-fragmented-read;
+		};
 		qcom,glinkpkt-wm-pi-test {
 			qcom,glinkpkt-edge = "wm";
 			qcom,glinkpkt-ch-name = "wm-pi-test";
@@ -524,6 +547,18 @@
 			qcom,glinkpkt-dev-name = "glink_pkt_am_screen_peeker";
 			qcom,glinkpkt-fragmented-read;
 		};
+		qcom,glinkpkt-am-pi-embatch-service {
+			qcom,glinkpkt-edge = "am";
+			qcom,glinkpkt-ch-name = "am-pi-embatch";
+			qcom,glinkpkt-dev-name = "glink_pkt_am_pi_embatch";
+			qcom,glinkpkt-fragmented-read;
+		};
+		qcom,glinkpkt-wm-pi-embatch-service {
+			qcom,glinkpkt-edge = "wm";
+			qcom,glinkpkt-ch-name = "wm-pi-embatch";
+			qcom,glinkpkt-dev-name = "glink_pkt_wm_pi_embatch";
+			qcom,glinkpkt-fragmented-read;
+		};
 		qcom,glinkpkt-disp-ctrl-am {
 			status = "disabled";
 		};
@@ -566,11 +601,20 @@
 		label = "am";
 		interrupt-names = "smp2p-sleepstate-in";
 	};
+
+	disp_pwr_sync: display-power-sync {
+		compatible = "qcom,sde-disp-pwr-sync";
+		qcom,smem-states = <&disp_pwr_gate_smp2p_out 0>;
+		qcom,smem-state-names = "disp-pwr-gate";
+		interrupt-parent = <&disp_pwr_ack_smp2p_in>;
+		interrupts = <0 IRQ_TYPE_EDGE_BOTH>;
+		interrupt-names = "disp-pwr-ack";
+	};
 };
 
 /*
- * Extend the AM SMP2P node from vienna.dtsi with sleepstate in/out
- * children. The upstream node has no label, so reference it by path.
+ * Extend the AM SMP2P node from vienna.dtsi. The upstream node has no label,
+ * so reference it by path.
  */
 &{/soc/qcom,smp2p-am} {
 	am_sleepstate_smp2p_out: sleepstate-out {
@@ -583,6 +627,25 @@
 		interrupt-controller;
 		#interrupt-cells = <2>;
 	};
+
+	disp_pwr_gate_smp2p_out: disp-pwr-gate-out {
+		qcom,entry-name = "disp_pwr_gate";
+		#qcom,smem-state-cells = <1>;
+	};
+
+	disp_pwr_ack_smp2p_in: disp-pwr-ack-in {
+		qcom,entry-name = "disp_pwr_ack";
+		interrupt-controller;
+		#interrupt-cells = <2>;
+	};
+};
+
+/*
+ * This common include precedes the panel overlay that defines &mdss_mdp. Use
+ * the base node path so the overlay does not target a later fragment.
+ */
+&{/soc/qcom,mdss_mdp@2000000} {
+	qcom,disp-pwr-sync = <&disp_pwr_sync>;
 };
 
 /*
@@ -786,5 +849,6 @@
 &firmware {
 	android_props: android {
 		compatible = "android,firmware";
+		health.battery_connected_to_ap = "1";
 	};
 };

@@ -3308,6 +3308,8 @@ static int dsi_panel_parse_bl_config(struct dsi_panel *panel)
 		panel->bl_config.bl_update = BL_UPDATE_NONE;
 	} else if (!strcmp(data, "delay_until_first_frame")) {
 		panel->bl_config.bl_update = BL_UPDATE_DELAY_UNTIL_FIRST_FRAME;
+	} else if (!strcmp(data, "no_update_on_display_state_change")) {
+		panel->bl_config.bl_update = BL_UPDATE_NO_UPDATE_ON_DISPLAY_STATE_CHANGE;
 	} else {
 		DSI_DEBUG("[%s] No valid bl-update-flag: %s\n",
 						panel->name, data);

@@ -9,7 +9,8 @@ package(
 
 ddk_headers(
     name = "ams_tsl2521_headers",
-    hdrs = glob(["*.h"]),
+    # ams_tsl2521.c includes ams_tsl2521_test.c when CONFIG_SENSORS_TSL2521_KUNIT_TEST is set.
+    hdrs = glob(["*.h"]) + ["ams_tsl2521_test.c"],
 )
 
 define_ams_tsl2521()

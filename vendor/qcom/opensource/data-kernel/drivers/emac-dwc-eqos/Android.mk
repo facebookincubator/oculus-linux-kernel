@@ -8,7 +8,7 @@ include $(CLEAR_VARS)
 ifneq ($(findstring vendor,$(LOCAL_PATH)),)
 
 ifneq ($(findstring opensource,$(LOCAL_PATH)),)
-EMAC_BLD_DIR := ../../vendor/qcom/opensource/data-kernel/drivers/emac-dwc-eqos
+EMAC_BLD_DIR := ../../$(BOARD_OPENSOURCE_DIR)/data-kernel/drivers/emac-dwc-eqos
 endif # opensource
 
 LOCAL_MODULE_PATH := $(KERNEL_MODULES_OUT)

@@ -99,6 +99,8 @@
 #define ol_txrx_err_rl(params...) \
 	QDF_TRACE_ERROR_RL(QDF_MODULE_ID_TXRX, params)
 
+#define ol_txrx_dbg_rl(params...) \
+	QDF_TRACE_DEBUG_RL(QDF_MODULE_ID_TXRX, params)
 /*
  * define PN check failure message print rate
  * as 1 second

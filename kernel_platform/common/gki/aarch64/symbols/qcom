@@ -149,6 +149,8 @@
   bpf_trace_run8
   bpf_trace_run9
   bpf_warn_invalid_xdp_action
+  bq27xxx_register_comm_fault_notifier
+  bq27xxx_unregister_comm_fault_notifier
   bt_accept_dequeue
   bt_accept_enqueue
   bt_accept_unlink

@@ -2466,6 +2466,7 @@ QDF_STATUS htc_tx_completion_handler(void *Context,
 	uint16_t resources;
 	uint16_t resourcesMax;
 #endif
+	wlan_rtpm_dbgid rtpm_dbgid;
 
 	pEndpoint = &target->endpoint[EpID];
 	target->TX_comp_cnt++;
@@ -2482,9 +2483,15 @@ QDF_STATUS htc_tx_completion_handler(void *Context,
 		}
 		if (pPacket->PktInfo.AsTx.Tag != HTC_TX_PACKET_TAG_AUTO_PM &&
 		    pPacket->PktInfo.AsTx.Tag != HTC_TX_PACKET_TAG_RUNTIME_PUT &&
-		    pPacket->PktInfo.AsTx.Tag != HTC_TX_PACKET_TAG_RTPM_PUT_RC)
-			hif_pm_runtime_put(target->hif_dev,
-					   RTPM_ID_WMI);
+		    pPacket->PktInfo.AsTx.Tag != HTC_TX_PACKET_TAG_RTPM_PUT_RC &&
+		    pPacket->PktInfo.AsTx.Tag != HTC_TX_PACKET_TAG_BUNDLED) {
+			rtpm_dbgid = htc_send_pkts_rtpm_dbgid_get(
+				pEndpoint->service_id);
+			hif_pm_runtime_put(target->hif_dev, rtpm_dbgid);
+			hif_pm_runtime_update_stats(
+				target->hif_dev, rtpm_dbgid,
+				HIF_PM_HTC_STATS_PUT_HTC_TX_COMPLETION);
+		}
 
 		if (pPacket->PktInfo.AsTx.Tag == HTC_TX_PACKET_TAG_BUNDLED) {
 			HTC_PACKET *pPacketTemp;
@@ -2492,6 +2499,21 @@ QDF_STATUS htc_tx_completion_handler(void *Context,
 				(HTC_PACKET_QUEUE *) pPacket->pContext;
 			HTC_PACKET_QUEUE_ITERATE_ALLOW_REMOVE(pQueueSave,
 							      pPacketTemp) {
+				if (pPacketTemp->PktInfo.AsTx.Tag !=
+					HTC_TX_PACKET_TAG_AUTO_PM &&
+				    pPacketTemp->PktInfo.AsTx.Tag !=
+					HTC_TX_PACKET_TAG_RUNTIME_PUT &&
+				    pPacketTemp->PktInfo.AsTx.Tag !=
+					HTC_TX_PACKET_TAG_RTPM_PUT_RC) {
+					rtpm_dbgid =
+						htc_send_pkts_rtpm_dbgid_get(
+							pEndpoint->service_id);
+					hif_pm_runtime_put(target->hif_dev,
+							   rtpm_dbgid);
+					hif_pm_runtime_update_stats(
+						target->hif_dev, rtpm_dbgid,
+						HIF_PM_HTC_STATS_PUT_HTC_BUNDLE);
+				}
 				pPacket->Status = QDF_STATUS_SUCCESS;
 				send_packet_completion(target, pPacketTemp);
 			}
@@ -2628,6 +2650,7 @@ void htc_flush_endpoint_tx(HTC_TARGET *target, HTC_ENDPOINT *pEndpoint,
 			   HTC_TX_TAG Tag)
 {
 	HTC_PACKET *pPacket;
+	wlan_rtpm_dbgid rtpm_dbgid;
 
 	LOCK_HTC_TX(target);
 	while (HTC_PACKET_QUEUE_DEPTH(&pEndpoint->TxQueue)) {
@@ -2636,6 +2659,17 @@ void htc_flush_endpoint_tx(HTC_TARGET *target, HTC_ENDPOINT *pEndpoint,
 		if (pPacket) {
 			/* let the sender know the packet was not delivered */
 			pPacket->Status = QDF_STATUS_E_CANCELED;
+			if (pPacket->PktInfo.AsTx.Tag != HTC_TX_PACKET_TAG_AUTO_PM &&
+			    pPacket->PktInfo.AsTx.Tag != HTC_TX_PACKET_TAG_RUNTIME_PUT &&
+			    pPacket->PktInfo.AsTx.Tag != HTC_TX_PACKET_TAG_RTPM_PUT_RC) {
+				rtpm_dbgid =
+					htc_send_pkts_rtpm_dbgid_get(
+						pEndpoint->service_id);
+				hif_pm_runtime_put(target->hif_dev, rtpm_dbgid);
+				hif_pm_runtime_update_stats(
+						target->hif_dev, rtpm_dbgid,
+						HIF_PM_HTC_STATS_PUT_HTC_FLUSH);
+			}
 			send_packet_completion(target, pPacket);
 		}
 	}
@@ -2649,6 +2683,7 @@ void htc_flush_endpoint_txlookupQ(HTC_TARGET *target,
 {
 	HTC_PACKET *packet;
 	HTC_ENDPOINT *endpoint;
+	wlan_rtpm_dbgid rtpm_dbgid;
 
 	endpoint = &target->endpoint[endpoint_id];
 
@@ -2660,6 +2695,17 @@ void htc_flush_endpoint_txlookupQ(HTC_TARGET *target,
 		packet = htc_packet_dequeue(&endpoint->TxLookupQueue);
 
 		if (packet) {
+			if (packet->PktInfo.AsTx.Tag != HTC_TX_PACKET_TAG_AUTO_PM &&
+			    packet->PktInfo.AsTx.Tag != HTC_TX_PACKET_TAG_RUNTIME_PUT &&
+			    packet->PktInfo.AsTx.Tag != HTC_TX_PACKET_TAG_RTPM_PUT_RC) {
+				rtpm_dbgid =
+					htc_send_pkts_rtpm_dbgid_get(
+						endpoint->service_id);
+				hif_pm_runtime_put(target->hif_dev, rtpm_dbgid);
+				hif_pm_runtime_update_stats(
+						target->hif_dev, rtpm_dbgid,
+						HIF_PM_HTC_STATS_PUT_HTC_FLUSH);
+			}
 			if (call_ep_callback == true) {
 				packet->Status = QDF_STATUS_E_CANCELED;
 				send_packet_completion(target, packet);

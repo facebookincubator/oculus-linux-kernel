@@ -220,13 +220,20 @@ static void htt_t2h_lp_msg_handler(void *context, qdf_nbuf_t htt_t2h_msg,
 	struct htt_pdev_t *pdev = (struct htt_pdev_t *)context;
 	uint32_t *msg_word;
 	enum htt_t2h_msg_type msg_type;
-
 	msg_word = (uint32_t *) qdf_nbuf_data(htt_t2h_msg);
 	msg_type = HTT_T2H_MSG_TYPE_GET(*msg_word);
 	switch (msg_type) {
 	case HTT_T2H_MSG_TYPE_VERSION_CONF:
 	{
-		htc_pm_runtime_put(pdev->htc_pdev);
+		/*
+		 * HTC maintains runtime pm count for H2T messages that
+		 * have a response msg from FW. This count ensures that
+		 * in the case FW does not sent out the response or host
+		 * did not process this indication runtime_put happens
+		 * properly in the cleanup path.
+		 */
+		if (htc_dec_return_runtime_cnt(pdev->htc_pdev) >= 0)
+			htc_pm_runtime_put(pdev->htc_pdev);
 		pdev->tgt_ver.major = HTT_VER_CONF_MAJOR_GET(*msg_word);
 		pdev->tgt_ver.minor = HTT_VER_CONF_MINOR_GET(*msg_word);
 		QDF_TRACE(QDF_MODULE_ID_HTT, QDF_TRACE_LEVEL_INFO_LOW,
@@ -777,6 +784,8 @@ void htt_t2h_msg_handler(void *context, HTC_PACKET *pkt)
 		  "%s %d: msg_word 0x%x msg_type %d", __func__, __LINE__,
 		  *msg_word, msg_type);
 #endif
+
+	hif_pm_runtime_mark_last_busy(cds_get_context(QDF_MODULE_ID_HIF));
 
 	switch (msg_type) {
 	case HTT_T2H_MSG_TYPE_RX_IND:

@@ -383,8 +383,11 @@ enum sched_cgroup_type {
 	ANDROID_CGROUP_TOPAPP,
 	ANDROID_CGROUP_FOREGROUND,
 	ANDROID_CGROUP_BACKGROUND,
-	ANDROID_CGROUPS,
+	ANDROID_CGROUP_STATIC,
 };
+
+#define MAX_DYNAMIC_CGROUPS	4
+#define ANDROID_CGROUPS		(ANDROID_CGROUP_STATIC + MAX_DYNAMIC_CGROUPS)
 
 extern char *cgroup_names[ANDROID_CGROUPS];
 extern unsigned int sched_capacity_margin_up[ANDROID_CGROUPS][MAX_CLUSTERS];
@@ -425,6 +428,9 @@ extern void walt_init_root_tg(struct task_group *tg);
 extern void walt_init_background_tg(struct task_group *tg);
 extern void walt_init_topapp_tg(struct task_group *tg);
 extern void walt_init_foreground_tg(struct task_group *tg);
+extern void walt_init_dynamic_tg(struct task_group *tg, int group_type);
+extern void walt_init_dynamic_cgroups(void);
+extern int walt_dynamic_cgroup_type(const char *name);
 extern int register_walt_callback(void);
 extern int input_boost_init(void);
 extern int core_ctl_init(void);

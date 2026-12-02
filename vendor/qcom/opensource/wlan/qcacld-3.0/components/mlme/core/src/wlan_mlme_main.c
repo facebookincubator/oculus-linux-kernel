@@ -512,6 +512,25 @@ static void mlme_init_mgmt_hw_tx_retry_count_cfg(
 	}
 }
 
+/**
+ * mlme_init_sap_perf_tuning_cfg() - initialize sap performance tuning
+ * configuration
+ * @psoc: Pointer to PSOC
+ * @gen: pointer to generic CFG items
+ *
+ * Return: None
+ */
+static void mlme_init_sap_perf_tuning_cfg(struct wlan_objmgr_psoc *psoc,
+					  struct wlan_mlme_generic *gen)
+{
+	gen->sap_perf_tuning_enable =
+		cfg_get(psoc, CFG_SAP_PERF_TUNING_ENABLE);
+	gen->sap_perf_data_threshold =
+		cfg_get(psoc, CFG_SAP_PERF_DATA_THRESHOLD);
+	gen->sap_traffic_monitoring_time_s =
+		cfg_get(psoc, CFG_SAP_TRAFFIC_MONITORING_TIME_S);
+}
+
 static void mlme_init_generic_cfg(struct wlan_objmgr_psoc *psoc,
 				  struct wlan_mlme_generic *gen)
 {
@@ -581,6 +600,7 @@ static void mlme_init_generic_cfg(struct wlan_objmgr_psoc *psoc,
 	mlme_init_wds_config_cfg(psoc, gen);
 	mlme_init_mgmt_hw_tx_retry_count_cfg(psoc, gen);
 	mlme_init_standard_6ghz_conn_policy(psoc, gen);
+	mlme_init_sap_perf_tuning_cfg(psoc, gen);
 }
 
 static void mlme_init_edca_ani_cfg(struct wlan_objmgr_psoc *psoc,
@@ -1672,6 +1692,25 @@ static void mlme_init_sta_mlo_cfg(struct wlan_objmgr_psoc *psoc,
 }
 #endif
 
+/**
+ * mlme_init_sta_high_band_roaming_cfg() - initialize STA high band roaming
+ * configuration
+ * @psoc: Pointer to PSOC
+ * @sta: pointer to STA CFG items
+ *
+ * Return: None
+ */
+static void mlme_init_sta_high_band_roaming_cfg(struct wlan_objmgr_psoc *psoc,
+						struct wlan_mlme_sta_cfg *sta)
+{
+	sta->enable_high_band_roaming =
+		cfg_get(psoc, CFG_ENABLE_HIGH_BAND_ROAMING);
+	sta->high_band_roaming_threshold_time_ms =
+		cfg_get(psoc, CFG_HIGH_BAND_ROAMING_THRESHOLD_TIME_MS);
+	sta->high_band_roaming_data_threshold =
+		cfg_get(psoc, CFG_HIGH_BAND_ROAMING_DATA_THRESHOLD);
+}
+
 static void mlme_init_sta_cfg(struct wlan_objmgr_psoc *psoc,
 			      struct wlan_mlme_sta_cfg *sta)
 {
@@ -1712,6 +1751,7 @@ static void mlme_init_sta_cfg(struct wlan_objmgr_psoc *psoc,
 	sta->sta_keepalive_method =
 		cfg_get(psoc, CFG_STA_KEEPALIVE_METHOD);
 	mlme_init_sta_mlo_cfg(psoc, sta);
+	mlme_init_sta_high_band_roaming_cfg(psoc, sta);
 }
 
 static void mlme_init_stats_cfg(struct wlan_objmgr_psoc *psoc,
@@ -2061,6 +2101,16 @@ static void mlme_init_lfr_cfg(struct wlan_objmgr_psoc *psoc,
 		cfg_get(psoc, CFG_LFR_ROAM_SCAN_HI_RSSI_DELAY);
 	lfr->roam_scan_hi_rssi_ub =
 		cfg_get(psoc, CFG_LFR_ROAM_SCAN_HI_RSSI_UB);
+	lfr->hbr_periodic_scan_enable =
+		cfg_get(psoc, CFG_LFR_HBR_PERIODIC_SCAN_ENABLE);
+	lfr->hbr_periodic_rssi_delta =
+		cfg_get(psoc, CFG_LFR_HBR_PERIODIC_RSSI_DELTA);
+	lfr->hbr_periodic_2g_scan_interval =
+		cfg_get(psoc, CFG_LFR_HBR_PERIODIC_2G_SCAN_INTERVAL);
+	lfr->hbr_periodic_5g_scan_interval =
+		cfg_get(psoc, CFG_LFR_HBR_PERIODIC_5G_SCAN_INTERVAL);
+	lfr->hbr_periodic_first_scan_interval =
+		cfg_get(psoc, CFG_LFR_HBR_PERIODIC_FIRST_SCAN_INTERVAL);
 	lfr->roam_prefer_5ghz =
 		cfg_get(psoc, CFG_LFR_ROAM_PREFER_5GHZ);
 	lfr->roam_intra_band =
@@ -4150,6 +4200,77 @@ wlan_set_sap_user_config_freq(struct wlan_objmgr_vdev *vdev,
 
 	mlme_priv->mlme_ap.user_config_sap_ch_freq = freq;
 	return QDF_STATUS_SUCCESS;
+}
+
+bool wlan_mlme_is_fw_akm_supported(struct wlan_objmgr_psoc *psoc,
+				   uint8_t fw_akm)
+{
+	struct wlan_mlme_psoc_ext_obj *mlme_obj;
+
+	mlme_obj = mlme_get_psoc_ext_obj(psoc);
+	if (!mlme_obj)
+		return false;
+
+	return !!(mlme_obj->cfg.lfr.fw_akm_bitmap & BIT(fw_akm));
+}
+
+/* nl80211 AKM suite value for SAE-EXT-KEY (IEEE 802.11-2020, Table 9-151) */
+#ifndef WLAN_AKM_SUITE_SAE_EXT_KEY
+#define WLAN_AKM_SUITE_SAE_EXT_KEY 0x000FAC18
+#endif
+
+/**
+ * struct mlme_akm_fw_cap_map - mapping from nl80211 AKM suite to fw_akm value
+ * @akm_suite:  WLAN_AKM_SUITE_* value used in wiphy/nl80211
+ * @fw_akm:     Corresponding AKM_* value checked against fw_akm_bitmap
+ *
+ * AKMs listed here are conditionally advertised to the kernel only when the
+ * firmware reports support for them via fw_akm_bitmap.  AKMs absent from this
+ * table are always considered supported.
+ */
+struct mlme_akm_fw_cap_map {
+	uint32_t akm_suite;
+	uint8_t fw_akm;
+};
+
+static const struct mlme_akm_fw_cap_map mlme_akm_fw_cap_table[] = {
+	{ WLAN_AKM_SUITE_SAE_EXT_KEY, AKM_SAE_EXT },
+};
+
+uint32_t wlan_mlme_filter_akm_suites(struct wlan_objmgr_psoc *psoc,
+				     const uint32_t *akm_suites,
+				     uint32_t num_akm_suites,
+				     uint32_t *filtered_akm_suites)
+{
+	uint32_t i, j, n_suites = 0;
+	bool fw_supported;
+
+	mlme_debug("AKM filter: input %d suites", num_akm_suites);
+
+	for (i = 0; i < num_akm_suites; i++) {
+		fw_supported = true;
+		for (j = 0; j < QDF_ARRAY_SIZE(mlme_akm_fw_cap_table); j++) {
+			if (akm_suites[i] !=
+			    mlme_akm_fw_cap_table[j].akm_suite)
+				continue;
+
+			fw_supported = wlan_mlme_is_fw_akm_supported(
+					psoc,
+					mlme_akm_fw_cap_table[j].fw_akm);
+			break;
+		}
+
+		if (fw_supported)
+			filtered_akm_suites[n_suites++] = akm_suites[i];
+		else
+			mlme_debug("AKM suite 0x%08x removed (not supported by FW)",
+				   akm_suites[i]);
+	}
+
+	mlme_debug("AKM filter: output %d suites (removed %d)",
+		   n_suites, num_akm_suites - n_suites);
+
+	return n_suites;
 }
 
 #ifdef CONFIG_BAND_6GHZ

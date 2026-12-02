@@ -1170,6 +1170,17 @@ QDF_STATUS wmi_unified_sta_ps_cmd_send(wmi_unified_t wmi_handle,
 				       struct sta_ps_params *param);
 
 /**
+ * wmi_unified_tm_cmd_send() - set traffic monitoring parameters
+ * @wmi_handle: wmi handle
+ * @param: pointer to traffic_monitoring_params parameter structure
+ *
+ * Return: QDF_STATUS_SUCCESS on success and QDF_STATUS_E_FAILURE for failure
+ */
+QDF_STATUS
+wmi_unified_tm_cmd_send(wmi_unified_t wmi_handle,
+			struct traffic_monitoring_params *param);
+
+/**
  * wmi_unified_ap_ps_cmd_send() - set ap powersave parameters
  * @wmi_handle: wmi handle
  * @peer_addr: peer mac address

@@ -371,6 +371,7 @@ msm_drm-$(CONFIG_DRM_MSM_HDMI) += hdmi/hdmi_audio.o \
 				hdmi/hdmi_util.o
 
 msm_drm-$(CONFIG_DRM_MSM) += msm_atomic.o \
+			     sde/sde_disp_pwr_sync.o \
 			     msm_fb.o \
 			     msm_drv.o \
 			     msm_gem.o \

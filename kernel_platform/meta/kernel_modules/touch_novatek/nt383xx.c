@@ -132,22 +132,20 @@ const uint16_t touch_key_array[TOUCH_KEY_NUM] = {
 #if WAKEUP_GESTURE
 const uint16_t gesture_key_array[] = {
 	KEY_POWER,  //GESTURE_WORD_C
-	KEY_POWER,  //GESTURE_WORD_W
-	KEY_POWER,  //GESTURE_WORD_V
-	KEY_POWER,  //GESTURE_DOUBLE_CLICK
-	KEY_POWER,  //GESTURE_WORD_Z
-	KEY_POWER,  //GESTURE_WORD_M
-	KEY_POWER,  //GESTURE_WORD_O
-	KEY_POWER,  //GESTURE_WORD_e
-	KEY_POWER,  //GESTURE_WORD_S
-	KEY_POWER,  //GESTURE_SLIDE_UP
-	KEY_POWER,  //GESTURE_SLIDE_DOWN
-	KEY_POWER,  //GESTURE_SLIDE_LEFT
-	KEY_POWER,  //GESTURE_SLIDE_RIGHT
+	KEY_WAKEUP, //GESTURE_WORD_W
+	KEY_WAKEUP, //GESTURE_WORD_V
+	KEY_WAKEUP, //GESTURE_DOUBLE_CLICK
+	KEY_WAKEUP, //GESTURE_WORD_Z
+	KEY_WAKEUP, //GESTURE_WORD_M
+	KEY_WAKEUP, //GESTURE_WORD_O
+	KEY_WAKEUP, //GESTURE_WORD_e
+	KEY_WAKEUP, //GESTURE_WORD_S
+	KEY_WAKEUP, //GESTURE_SLIDE_UP
+	KEY_WAKEUP, //GESTURE_SLIDE_DOWN
+	KEY_WAKEUP, //GESTURE_SLIDE_LEFT
+	KEY_WAKEUP, //GESTURE_SLIDE_RIGHT
 };
 #endif
-
-static uint8_t bTouchIsAwake = 0;
 
 /*******************************************************
 Description:
@@ -162,8 +160,8 @@ void nvt_irq_enable(bool enable)
 
 	if (enable) {
 		if (!ts->irq_enabled) {
-			enable_irq(ts->client->irq);
 			ts->irq_enabled = true;
+			enable_irq(ts->client->irq);
 		}
 	} else {
 		if (ts->irq_enabled) {
@@ -174,6 +172,21 @@ void nvt_irq_enable(bool enable)
 
 	desc = irq_to_desc(ts->client->irq);
 	NVT_LOG("enable=%d, desc->depth=%d\n", enable, desc->depth);
+}
+
+void nvt_irq_disable_locked(void)
+{
+	struct irq_desc *desc;
+
+	lockdep_assert_held(&ts->lock);
+
+	if (ts->irq_enabled) {
+		ts->irq_enabled = false;
+		disable_irq_nosync(ts->client->irq);
+	}
+
+	desc = irq_to_desc(ts->client->irq);
+	NVT_LOG("enable=0, desc->depth=%d\n", desc->depth);
 }
 
 /*******************************************************
@@ -1374,12 +1387,29 @@ static bool nvt_handle_fw_recovery(uint8_t *point_data)
 	return true;
 }
 
+/* Release all active multitouch slots; used for frames with no finger data. */
+static void nvt_release_all_touches(void)
+{
+#if MT_PROTOCOL_B
+	int32_t i;
+
+	for (i = 0; i < ts->max_touch_num; i++) {
+		input_mt_slot(ts->input_dev, i);
+		input_report_abs(ts->input_dev, ABS_MT_TOUCH_MAJOR, 0);
+		input_report_abs(ts->input_dev, ABS_MT_PRESSURE, 0);
+		input_mt_report_slot_state(ts->input_dev, MT_TOOL_FINGER, false);
+	}
+#endif
+	input_report_key(ts->input_dev, BTN_TOUCH, 0);
+	input_sync(ts->input_dev);
+}
+
 /*******************************************************
 Description:
 	Handle external events from the touch IC (palm detection).
 	point_data[1] top 5 bits == 0x1E indicates an external
-	event. Cancels active touches on palm-on and sends
-	KEY_SLEEP to trigger AOD entry.
+	event. Releases active touches (the frame has no finger
+	data) and sends KEY_SLEEP on palm-on to trigger AOD entry.
 
 return:
 	true if an external event was handled (caller should
@@ -1389,12 +1419,11 @@ static bool nvt_handle_extern_event(uint8_t *point_data)
 {
 	uint8_t func_id;
 	uint8_t func_type;
-#if MT_PROTOCOL_B
-	int32_t i;
-#endif
 
 	if ((point_data[1] >> 3) != NVT_EXTERN_EVENT_ID)
 		return false;
+
+	nvt_release_all_touches();
 
 	func_id = point_data[2];
 	func_type = point_data[3];
@@ -1403,18 +1432,6 @@ static bool nvt_handle_extern_event(uint8_t *point_data)
 		if (func_type == NVT_PALM_ON && !ts->is_palm) {
 			NVT_INF("Palm detected, sending KEY_SLEEP\n");
 			ts->is_palm = true;
-
-			/* Cancel all active touches first */
-#if MT_PROTOCOL_B
-			for (i = 0; i < ts->max_touch_num; i++) {
-				input_mt_slot(ts->input_dev, i);
-				input_report_abs(ts->input_dev, ABS_MT_TOUCH_MAJOR, 0);
-				input_report_abs(ts->input_dev, ABS_MT_PRESSURE, 0);
-				input_mt_report_slot_state(ts->input_dev, MT_TOOL_FINGER, false);
-			}
-#endif
-			input_report_key(ts->input_dev, BTN_TOUCH, 0);
-			input_sync(ts->input_dev);
 
 			/* Send KEY_SLEEP to trigger AOD entry */
 			input_report_key(ts->input_dev, KEY_SLEEP, 1);
@@ -1457,9 +1474,9 @@ static bool nvt_handle_lp_gesture(uint8_t *point_data)
 		switch (input_id) {
 		case GESTURE_CLICK:
 			NVT_LOG("LP wakeup gesture detected, id=%d\n", input_id);
-			input_report_key(ts->input_dev, KEY_POWER, 1);
+			input_report_key(ts->input_dev, KEY_WAKEUP, 1);
 			input_sync(ts->input_dev);
-			input_report_key(ts->input_dev, KEY_POWER, 0);
+			input_report_key(ts->input_dev, KEY_WAKEUP, 0);
 			input_sync(ts->input_dev);
 			break;
 		default:
@@ -1468,7 +1485,7 @@ static bool nvt_handle_lp_gesture(uint8_t *point_data)
 	}
 #else
 	/* Idle-mode wake-on-touch disabled: consume the LP frame without
-	 * reporting KEY_POWER so touch cannot wake the display.
+	 * reporting KEY_WAKEUP so touch cannot wake the display.
 	 */
 	NVT_LOG("Idle mode disabled, ignoring LP wakeup gesture\n");
 #endif
@@ -1665,14 +1682,21 @@ static irqreturn_t nvt_ts_work_func(int irq, void *data)
 
 #if WAKEUP_GESTURE
 	uint8_t input_id = 0;
-	if (bTouchIsAwake == 0) {
+	if (!ts->bTouchIsAwake)
 		pm_wakeup_event(&ts->input_dev->dev, 5000);
-	}
 #endif
 
 	soc_analytics_increment_interrupt();
 	trace_nvt_irq_enter(irq);
 	mutex_lock(&ts->lock);
+
+	/* A locked disable may leave a handler queued behind this mutex. */
+	if (!ts->irq_enabled ||
+	    ts->touch_offload != NVT_TOUCH_OFFLOAD_DISABLED) {
+		trace_nvt_irq_exit(irq);
+		mutex_unlock(&ts->lock);
+		return IRQ_HANDLED;
+	}
 
 	/*
 	 * Always read I2C data first to clear the touch IC interrupt.
@@ -1708,7 +1732,7 @@ static irqreturn_t nvt_ts_work_func(int irq, void *data)
 		goto XFER_ERROR;
 
 #if WAKEUP_GESTURE
-	if ((bTouchIsAwake == 0) || (ts->idle_mode)) {
+	if (!ts->bTouchIsAwake || ts->idle_mode) {
 		input_id = (uint8_t)(point_data[1] >> 3);
 		nvt_ts_wakeup_gesture_report(input_id, point_data);
 		trace_nvt_irq_exit(irq);
@@ -2103,7 +2127,10 @@ static int32_t nvt_ts_probe(struct i2c_client *client, const struct i2c_device_i
 	/* Register KEY_SLEEP for palm-triggered AOD entry */
 	input_set_capability(ts->input_dev, EV_KEY, KEY_SLEEP);
 
-	/* Register KEY_POWER for LP wakeup gesture */
+	/* Register KEY_WAKEUP for LP wakeup gesture */
+	input_set_capability(ts->input_dev, EV_KEY, KEY_WAKEUP);
+
+	/* Register KEY_POWER for finger-down wake from doze */
 	input_set_capability(ts->input_dev, EV_KEY, KEY_POWER);
 
 	sprintf(ts->phys, "input/ts");
@@ -2157,6 +2184,10 @@ static int32_t nvt_ts_probe(struct i2c_client *client, const struct i2c_device_i
 			msecs_to_jiffies(NVT_TOUCH_ESD_CHECK_PERIOD));
 #endif /* #if NVT_TOUCH_ESD_PROTECT */
 
+	ts->idle_mode = false;
+	nvt_irq_enable(true);
+	ts->bTouchIsAwake = true;
+
 #if LINUX_VERSION_CODE < KERNEL_VERSION(5, 10, 0)
 #if defined(CONFIG_DRM_PANEL)
 	ts->drm_panel_notif.notifier_call = nvt_drm_panel_notifier_callback;
@@ -2208,12 +2239,7 @@ static int32_t nvt_ts_probe(struct i2c_client *client, const struct i2c_device_i
 #endif
 #endif
 
-	bTouchIsAwake = 1;
-	ts->idle_mode = false;
-
 	NVT_LOG("end\n");
-
-	nvt_irq_enable(true);
 
 support_mcu_only_touch:
 	//---set device node---
@@ -2555,14 +2581,21 @@ static int32_t nvt_ts_suspend(struct device *dev)
 	NVT_LOG("start\n");
 
 	mutex_lock(&ts->lock);
-	if (!bTouchIsAwake) {
+
+	if (ts->touch_offload != NVT_TOUCH_OFFLOAD_DISABLED) {
+		NVT_LOG("Touch is not owned by SOC, skip suspend\n");
+		mutex_unlock(&ts->lock);
+		return 0;
+	}
+
+	if (!ts->bTouchIsAwake) {
 		NVT_LOG("Touch is already suspend\n");
 		mutex_unlock(&ts->lock);
 		return 0;
 	}
 
 #if !WAKEUP_GESTURE
-	nvt_irq_enable(false);
+	nvt_irq_disable_locked();
 #endif
 	nvt_pinctrl_select_suspend(ts);
 
@@ -2572,7 +2605,7 @@ static int32_t nvt_ts_suspend(struct device *dev)
 	nvt_esd_check_enable(false);
 #endif /* #if NVT_TOUCH_ESD_PROTECT */
 
-	bTouchIsAwake = 0;
+	ts->bTouchIsAwake = false;
 
 	/* Clear palm state to prevent stale palm-on across suspend/resume */
 	if (ts->is_palm) {
@@ -2633,12 +2666,19 @@ return:
 *******************************************************/
 static int32_t nvt_ts_resume(struct device *dev)
 {
-	if ((bTouchIsAwake) && (!ts->idle_mode)) {
-		NVT_LOG("Touch is already resume\n");
+	mutex_lock(&ts->lock);
+
+	if (ts->touch_offload != NVT_TOUCH_OFFLOAD_DISABLED) {
+		NVT_LOG("Touch is not owned by SOC, skip resume\n");
+		mutex_unlock(&ts->lock);
 		return 0;
 	}
 
-	mutex_lock(&ts->lock);
+	if (ts->bTouchIsAwake && !ts->idle_mode && ts->irq_enabled) {
+		NVT_LOG("Touch is already resume\n");
+		mutex_unlock(&ts->lock);
+		return 0;
+	}
 
 	NVT_LOG("start\n");
 
@@ -2666,7 +2706,7 @@ static int32_t nvt_ts_resume(struct device *dev)
 			msecs_to_jiffies(NVT_TOUCH_ESD_CHECK_PERIOD));
 #endif /* #if NVT_TOUCH_ESD_PROTECT */
 
-	bTouchIsAwake = 1;
+	ts->bTouchIsAwake = true;
 
 	/* Clear palm state on resume */
 	ts->is_palm = false;
@@ -2835,15 +2875,20 @@ static void nvt_panel_notifier_callback(enum panel_event_notifier_tag tag,
 			if (notification->notif_data.early_trigger) {
 				NVT_LOG("resume notification pre commit\n");
 			} else {
+				/*
+				 * idle_mode only selects how this driver parses IC
+				 * event packets; nothing is sent to the IC when it is
+				 * entered (see the FPS_CHANGE case), and with
+				 * WAKEUP_GESTURE=0 / REMAIN_ACTIVE_ON_SLEEP=1 the IC is
+				 * never put into gesture or sleep mode in the first
+				 * place. Clearing the flag is therefore the whole of
+				 * the exit; the bootloader reset that used to be here
+				 * cost up to a second of nvt_check_fw_reset_state()
+				 * polling on the DRM commit thread for nothing.
+				 */
 				mutex_lock(&ts->lock);
 				ts->doze_mode = false;
-				if (ts->idle_mode) {
-					ts->idle_mode = false;
-					/* Reset IC to exit gesture mode */
-					nvt_bootloader_reset();
-					nvt_check_fw_reset_state(RESET_STATE_REK);
-					NVT_LOG("Restored normal event read mode\n");
-				}
+				ts->idle_mode = false;
 				mutex_unlock(&ts->lock);
 				nvt_ts_resume(&ts->client->dev);
 			}
@@ -2851,15 +2896,13 @@ static void nvt_panel_notifier_callback(enum panel_event_notifier_tag tag,
 
 		case DRM_PANEL_EVENT_BLANK:
 			if (notification->notif_data.early_trigger) {
+				/* see the UNBLANK case - resetting the IC here was also
+				 * pointless: nvt_ts_suspend() immediately follows and
+				 * is what puts the IC into its sleep/gesture state.
+				 */
 				mutex_lock(&ts->lock);
 				ts->doze_mode = false;
-				if (ts->idle_mode) {
-					ts->idle_mode = false;
-					/* Reset IC to exit gesture mode */
-					nvt_bootloader_reset();
-					nvt_check_fw_reset_state(RESET_STATE_REK);
-					NVT_LOG("Restored normal event read mode\n");
-				}
+				ts->idle_mode = false;
 				mutex_unlock(&ts->lock);
 				nvt_ts_suspend(&ts->client->dev);
 			} else {
@@ -2872,6 +2915,7 @@ static void nvt_panel_notifier_callback(enum panel_event_notifier_tag tag,
 			mutex_lock(&ts->lock);
 			ts->doze_mode = true;
 			mutex_unlock(&ts->lock);
+			nvt_ts_resume(&ts->client->dev);
 			break;
 
 		case DRM_PANEL_EVENT_FPS_CHANGE:

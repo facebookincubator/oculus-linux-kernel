@@ -16,10 +16,14 @@
 #include <linux/reboot.h>
 #include <linux/rpmsg.h>
 #include <linux/mutex.h>
+#include <linux/notifier.h>
 #include <linux/pm_wakeup.h>
 #include <linux/power_supply.h>
 #include <linux/reboot.h>
 #include <linux/thermal.h>
+#if IS_REACHABLE(CONFIG_BATTERY_BQ27XXX)
+#include <linux/power/bq27xxx_battery.h>
+#endif
 #include <linux/soc/qcom/qti_pmic_glink.h>
 #include <linux/soc/qcom/battery_charger.h>
 #include <linux/soc/qcom/panel_event_notifier.h>
@@ -139,6 +143,11 @@ enum battery_property_id {
 	BATT_PROP_MAX,
 };
 
+/*
+ * Properties are addressed by index over pmic_glink, so this must stay
+ * index-aligned with usb_power_supply_properties_type_e in the ADSP
+ * pmic_glink_power_supply_msg.h. Append new entries on both sides.
+ */
 enum usb_property_id {
 	USB_ONLINE,
 	USB_VOLT_NOW,
@@ -155,10 +164,11 @@ enum usb_property_id {
 	USB_TYPEC_COMPLIANT,
 	USB_SCOPE,
 	USB_CONNECTOR_TYPE,
+	USB_FAC_SUSPEND,
 	USB_CC_ORIENTATION,
 	F_ACTIVE,
 	USB_NUM_PORTS,
-	USB_FAC_SUSPEND,
+	USB_VBUS_ONLY_DETECT_EN,
 	USB_PROP_MAX,
 };
 
@@ -361,7 +371,16 @@ struct battery_chg_dev {
 	/* To track the driver initialization status */
 	bool				initialized;
 	bool				notify_en;
+	/*
+	 * Two producers of the single USB_FAC_SUSPEND latch, kept separate so a
+	 * factory unsuspend cannot clear the safety one. Lock covers the OR.
+	 */
 	bool				fac_suspend;
+	bool				gauge_comm_suspend;
+	struct mutex			chg_suspend_lock;
+	struct notifier_block		comm_fault_nb;
+	bool				comm_fault_nb_registered;
+	bool				vbus_only_detect_en;
 	bool				error_prop;
 	bool				micro_usb;
 	bool				report_usb_extcon;
@@ -1813,6 +1832,32 @@ static int battery_chg_init_psy(struct battery_chg_dev *bcdev)
 /* defined later in the file; forward-declared for subsys_up_work. */
 static int battery_chg_set_mmwave_link(struct battery_chg_dev *bcdev, bool link_up);
 
+/* Push the OR of both inhibits. Caller holds chg_suspend_lock. */
+static int __battery_chg_apply_suspend(struct battery_chg_dev *bcdev)
+{
+	bool suspend = bcdev->fac_suspend || bcdev->gauge_comm_suspend;
+	int rc;
+
+	rc = write_property_id(bcdev, &bcdev->psy_list[PSY_TYPE_USB],
+			       USB_FAC_SUSPEND, suspend ? 1 : 0);
+	if (rc < 0)
+		pr_err("Failed to %s charging, rc=%d\n",
+			suspend ? "suspend" : "unsuspend", rc);
+
+	return rc;
+}
+
+static int battery_chg_apply_suspend(struct battery_chg_dev *bcdev)
+{
+	int rc;
+
+	mutex_lock(&bcdev->chg_suspend_lock);
+	rc = __battery_chg_apply_suspend(bcdev);
+	mutex_unlock(&bcdev->chg_suspend_lock);
+
+	return rc;
+}
+
 static void battery_chg_subsys_up_work(struct work_struct *work)
 {
 	struct battery_chg_dev *bcdev = container_of(work,
@@ -1835,6 +1880,24 @@ static void battery_chg_subsys_up_work(struct work_struct *work)
 		if (rc < 0)
 			pr_err("Failed to set FCC (%u uA), rc=%d\n",
 				bcdev->last_fcc_ua, rc);
+	}
+
+	/*
+	 * The remote loses USB_FAC_SUSPEND on SSR, and writes while glink was
+	 * down returned success without sending. Re-assert before charging.
+	 */
+	if (bcdev->fac_suspend || bcdev->gauge_comm_suspend) {
+		rc = battery_chg_apply_suspend(bcdev);
+		if (rc < 0)
+			pr_err("Failed to re-apply charge suspend, rc=%d\n", rc);
+	}
+
+	/* Same SSR loss as fac_suspend above. */
+	if (bcdev->vbus_only_detect_en) {
+		rc = write_property_id(bcdev, &bcdev->psy_list[PSY_TYPE_USB],
+				       USB_VBUS_ONLY_DETECT_EN, 1);
+		if (rc < 0)
+			pr_err("Failed to re-apply VBUS-only detect, rc=%d\n", rc);
 	}
 
 	if (bcdev->usb_icl_ua[USB_1_PORT_ID]) {
@@ -2395,22 +2458,21 @@ static ssize_t fac_suspend_store(const struct class *c,
 				const char *buf, size_t count)
 {
 	int rc;
+	bool val;
 
 	struct battery_chg_dev *bcdev = container_of(c, struct battery_chg_dev, battery_class);
 
-	if (kstrtobool(buf, &bcdev->fac_suspend))
+	if (kstrtobool(buf, &val))
 		return -EINVAL;
 
-	if (0 == bcdev->fac_suspend) { /* allow charging */
-		rc = write_property_id(bcdev, &bcdev->psy_list[PSY_TYPE_USB], USB_FAC_SUSPEND, 0);
-		if (rc < 0) {
-			pr_err("%s:%d failed to write property", __func__, __LINE__);
-		}
-	} else { /* stop charging */
-		rc = write_property_id(bcdev, &bcdev->psy_list[PSY_TYPE_USB], USB_FAC_SUSPEND, 1);
-		if (rc < 0) {
-			pr_err("%s:%d failed to write property", __func__, __LINE__);
-		}
+	/* Factory half only: a gauge comms fault keeps charging suspended. */
+	mutex_lock(&bcdev->chg_suspend_lock);
+	bcdev->fac_suspend = val;
+	rc = __battery_chg_apply_suspend(bcdev);
+	mutex_unlock(&bcdev->chg_suspend_lock);
+	if (rc < 0) {
+		pr_err("%s:%d failed to write property", __func__, __LINE__);
+		return rc;
 	}
 
 	pr_info("%s:%d store successful, current_status:%s\n", __func__,
@@ -2473,6 +2535,30 @@ static ssize_t moisture_detection_en_store(const struct class *c,
 }
 
 QTI_CHARGER_RW_SHOW(moisture_detection_en, PSY_TYPE_USB, USB_MOISTURE_DET_EN);
+
+static ssize_t vbus_only_detect_en_store(const struct class *c,
+				const struct class_attribute *attr,
+				const char *buf, size_t count)
+{
+	struct battery_chg_dev *bcdev = container_of(c, struct battery_chg_dev,
+						battery_class);
+	int rc;
+	bool val;
+
+	if (kstrtobool(buf, &val))
+		return -EINVAL;
+
+	rc = write_property_id(bcdev, &bcdev->psy_list[PSY_TYPE_USB],
+				USB_VBUS_ONLY_DETECT_EN, val);
+	if (rc < 0)
+		return rc;
+
+	bcdev->vbus_only_detect_en = val;
+
+	return count;
+}
+
+QTI_CHARGER_RW_SHOW(vbus_only_detect_en, PSY_TYPE_USB, USB_VBUS_ONLY_DETECT_EN);
 
 static ssize_t moisture_detection_usb_2_en_store(const struct class *c,
 					const struct class_attribute *attr,
@@ -2650,6 +2736,7 @@ static struct attribute *battery_class_pmw6100_attrs[] = {
 	&class_attr_bat_id_adc.attr,
 	&class_attr_fac_suspend.attr,
 	&class_attr_cc_orientation.attr,
+	&class_attr_vbus_only_detect_en.attr,
 	NULL,
 };
 ATTRIBUTE_GROUPS(battery_class_pmw6100);
@@ -3178,6 +3265,70 @@ static int battery_chg_register_mmwave_link(struct battery_chg_dev *bcdev)
 	return 0;
 }
 
+#if IS_REACHABLE(CONFIG_BATTERY_BQ27XXX)
+/*
+ * Suspend the input while the pack cannot be monitored (CTIA CRD 6.13). Runs
+ * on the gauge's workqueue and may sleep, so the glink write is inline. Must
+ * not read the gauge's power_supply back: that re-enters its di->lock.
+ */
+static int battery_chg_comm_fault_notifier(struct notifier_block *nb,
+					   unsigned long event, void *data)
+{
+	struct battery_chg_dev *bcdev = container_of(nb, struct battery_chg_dev,
+						     comm_fault_nb);
+	const struct bq27xxx_comm_fault_info *info = data;
+	bool faulted = (event == BQ27XXX_COMM_FAULT_DETECTED);
+
+	dev_err(bcdev->dev, "gauge %s comms %s (err %d) - %s charging\n",
+		info ? info->name : "unknown", faulted ? "lost" : "restored",
+		info ? info->err : 0, faulted ? "suspending" : "resuming");
+
+	mutex_lock(&bcdev->chg_suspend_lock);
+	bcdev->gauge_comm_suspend = faulted;
+	__battery_chg_apply_suspend(bcdev);
+	mutex_unlock(&bcdev->chg_suspend_lock);
+
+	return NOTIFY_OK;
+}
+
+static int battery_chg_register_comm_fault(struct battery_chg_dev *bcdev)
+{
+	int rc;
+
+	bcdev->comm_fault_nb.notifier_call = battery_chg_comm_fault_notifier;
+	rc = bq27xxx_register_comm_fault_notifier(&bcdev->comm_fault_nb);
+	if (rc < 0) {
+		dev_err(bcdev->dev,
+			"Failed to register gauge comms-fault notifier, rc=%d\n",
+			rc);
+		return rc;
+	}
+
+	bcdev->comm_fault_nb_registered = true;
+
+	return 0;
+}
+
+static void battery_chg_unregister_comm_fault(struct battery_chg_dev *bcdev)
+{
+	if (!bcdev->comm_fault_nb_registered)
+		return;
+
+	/* Blocking chain: returns only once any in-flight callback is done. */
+	bq27xxx_unregister_comm_fault_notifier(&bcdev->comm_fault_nb);
+	bcdev->comm_fault_nb_registered = false;
+}
+#else
+static inline int battery_chg_register_comm_fault(struct battery_chg_dev *bcdev)
+{
+	return 0;
+}
+
+static inline void battery_chg_unregister_comm_fault(struct battery_chg_dev *bcdev)
+{
+}
+#endif /* IS_REACHABLE(CONFIG_BATTERY_BQ27XXX) */
+
 static int register_extcon_conn_type(struct battery_chg_dev *bcdev)
 {
 	struct psy_state *pst = &bcdev->psy_list[PSY_TYPE_USB];
@@ -3307,6 +3458,7 @@ static int battery_chg_probe(struct platform_device *pdev)
 	init_completion(&bcdev->fw_update_ack);
 	init_completion(&bcdev->oem_ack);
 	mutex_init(&bcdev->oem_lock);
+	mutex_init(&bcdev->chg_suspend_lock);
 	INIT_WORK(&bcdev->subsys_up_work, battery_chg_subsys_up_work);
 	INIT_WORK(&bcdev->usb_type_work, battery_chg_update_usb_type_work);
 	INIT_WORK(&bcdev->battery_check_work, battery_chg_check_status_work);
@@ -3454,6 +3606,11 @@ static int battery_chg_probe(struct platform_device *pdev)
 	if (rc < 0)
 		dev_warn(dev, "mmwave-link forwarding not enabled, rc=%d\n", rc);
 
+	/* Fatal: without it nothing stops charging on a gauge comms fault. */
+	rc = battery_chg_register_comm_fault(bcdev);
+	if (rc < 0)
+		goto error;
+
 	schedule_work(&bcdev->usb_type_work);
 
 	rc = get_charge_control_en(bcdev);
@@ -3467,6 +3624,7 @@ error:
 	bcdev->initialized = false;
 	up_write(&bcdev->state_sem);
 
+	battery_chg_unregister_comm_fault(bcdev);
 	cancel_work_sync(&bcdev->usb_type_work);
 	cancel_work_sync(&bcdev->subsys_up_work);
 	cancel_work_sync(&bcdev->battery_check_work);
@@ -3487,6 +3645,7 @@ error:
 		pmic_glink_unregister_client(bcdev->oem_client);
 		bcdev->oem_client = NULL;
 	}
+	mutex_destroy(&bcdev->chg_suspend_lock);
 	mutex_destroy(&bcdev->oem_lock);
 	mutex_destroy(&bcdev->rw_lock);
 	pmic_glink_unregister_client(bcdev->client);
@@ -3507,6 +3666,9 @@ static void battery_chg_remove(struct platform_device *pdev)
 
 	if (bcdev->notifier_cookie)
 		panel_event_notifier_unregister(bcdev->notifier_cookie);
+
+	/* Drop first: no glink write can be in flight once this returns. */
+	battery_chg_unregister_comm_fault(bcdev);
 
 	device_init_wakeup(bcdev->dev, false);
 	debugfs_remove_recursive(bcdev->debugfs_dir);
@@ -3536,6 +3698,7 @@ static void battery_chg_remove(struct platform_device *pdev)
 		pmic_glink_unregister_client(bcdev->oem_client);
 		bcdev->oem_client = NULL;
 	}
+	mutex_destroy(&bcdev->chg_suspend_lock);
 	mutex_destroy(&bcdev->oem_lock);
 	mutex_destroy(&bcdev->rw_lock);
 	pmic_glink_unregister_client(bcdev->client);

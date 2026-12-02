@@ -8,6 +8,14 @@ config WCNSS_MEM_PRE_ALLOC
 	  for it's internal usage and release it to back to pre allocated pool.
 	  This memory is allocated at the cold boot time.
 
+config WCNSS_SKB_PRE_ALLOC
+	tristate "WCNSS pre-alloc skb memory support"
+	help
+	  Pre-allocate skb for the WLAN driver module.
+	  This feature enable cld wlan driver to use pre allocated skb
+	  for it's internal usage and release it to back to pre allocated pool.
+	  This memory is allocated at the cold boot time.
+
 config CNSS_OUT_OF_TREE
 	bool "Build module out-of-tree"
 	help

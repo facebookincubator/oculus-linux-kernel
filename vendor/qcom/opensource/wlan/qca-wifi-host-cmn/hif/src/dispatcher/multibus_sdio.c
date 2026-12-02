@@ -46,6 +46,10 @@ QDF_STATUS hif_initialize_sdio_ops(struct hif_softc *hif_sc)
 	bus_ops->hif_nointrs = &hif_dummy_nointrs;
 	bus_ops->hif_enable_bus = &hif_sdio_enable_bus;
 	bus_ops->hif_disable_bus = &hif_sdio_disable_bus;
+#ifdef FEATURE_RUNTIME_PM
+	bus_ops->hif_bus_get_rpm_ctx = &hif_sdio_get_rpm_ctx;
+	bus_ops->hif_bus_get_dev = &hif_sdio_get_dev;
+#endif
 	bus_ops->hif_bus_configure = &hif_dummy_bus_configure;
 	bus_ops->hif_get_config_item = &hif_sdio_get_config_item;
 	bus_ops->hif_set_mailbox_swap = &hif_sdio_set_mailbox_swap;
@@ -63,9 +67,9 @@ QDF_STATUS hif_initialize_sdio_ops(struct hif_softc *hif_sc)
 	bus_ops->hif_ipa_get_ce_resource = &hif_dummy_ipa_get_ce_resource;
 	bus_ops->hif_mask_interrupt_call = &hif_sdio_mask_interrupt_call;
 	bus_ops->hif_enable_power_management =
-		&hif_dummy_enable_power_management;
+		&hif_sdio_enable_power_management;
 	bus_ops->hif_disable_power_management =
-		&hif_dummy_disable_power_management;
+		&hif_sdio_disable_power_management;
 	bus_ops->hif_addr_in_boundary = &hif_dummy_addr_in_boundary;
 	bus_ops->hif_needs_bmi = &hif_sdio_needs_bmi;
 	bus_ops->hif_log_bus_info = &hif_dummy_log_bus_info;

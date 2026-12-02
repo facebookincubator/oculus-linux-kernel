@@ -71,17 +71,35 @@ enum cam_csiphy_state {
 };
 
 /**
+ * struct cam_cphy_dphy_status_reg_params_t
+ * @csiphy_3ph_status0_offset : CSIPhy 3ph status addr
+ * @csiphy_2ph_status0_offset : CSIPhy 2ph status addr
+ * @cphy_lane_status          : CPHY Lane status offsets per lane
+ * @csiphy_3ph_status_size    : CSIPhy 3ph status registers size
+ * @csiphy_2ph_status_size    : CSIPhy 2ph status registers size
+ */
+struct cam_cphy_dphy_status_reg_params_t {
+	uint32_t csiphy_3ph_status0_offset;
+	uint32_t csiphy_2ph_status0_offset;
+	uint32_t cphy_lane_status[CAM_CSIPHY_MAX_CPHY_LANES];
+	uint16_t csiphy_3ph_status_size;
+	uint16_t csiphy_2ph_status_size;
+};
+
+/**
  * struct csiphy_reg_parms_t
  * @mipi_csiphy_glbl_irq_cmd_addr: CSIPhy irq addr
  * @mipi_csiphy_interrupt_status0_addr:
  *     CSIPhy interrupt status addr
- * @mipi_csiphy_interrupt_mask0_addr:
- *     CSIPhy interrupt mask addr
- * @mipi_csiphy_interrupt_mask_val:
- *      CSIPhy interrupt mask val
  * @mipi_csiphy_interrupt_clear0_addr:
  *     CSIPhy interrupt clear addr
+ * @status_reg_params: Parameters to read cphy/dphy
+ *                     specific status registers
+ * @size_offset_betn_lanes: Size offset between consecutive
+ *                          2ph or 3ph lanes
  * @csiphy_version: CSIPhy Version
+ * @csiphy_interrupt_status_size: Number of interrupt status registers
+ * @csiphy_num_common_status_regs: Number of common status registers
  * @csiphy_common_array_size: CSIPhy common array size
  * @csiphy_reset_array_size: CSIPhy reset array size
  * @csiphy_2ph_config_array_size: 2ph settings size
@@ -98,12 +116,12 @@ struct csiphy_reg_parms_t {
 /*MIPI CSI PHY registers*/
 	uint32_t mipi_csiphy_glbl_irq_cmd_addr;
 	uint32_t mipi_csiphy_interrupt_status0_addr;
-	uint32_t mipi_csiphy_interrupt_mask0_addr;
-	uint32_t mipi_csiphy_interrupt_mask_val;
-	uint32_t mipi_csiphy_interrupt_mask_addr;
 	uint32_t mipi_csiphy_interrupt_clear0_addr;
+	struct cam_cphy_dphy_status_reg_params_t *status_reg_params;
+	uint32_t size_offset_betn_lanes;
 	uint32_t csiphy_version;
 	uint32_t csiphy_interrupt_status_size;
+	uint32_t csiphy_num_common_status_regs;
 	uint32_t csiphy_common_array_size;
 	uint32_t csiphy_reset_array_size;
 	uint32_t csiphy_2ph_config_array_size;
@@ -265,6 +283,8 @@ struct cam_csiphy_param {
  * @ops:                        KMD operations
  * @crm_cb:                     Callback API pointers
  * @enable_irq_dump:            Debugfs variable to enable hw IRQ register dump
+ * @en_lane_status_reg_dump:    Debugfs flag to enable cphy/dphy lane status dump
+ * @en_full_phy_reg_dump:       Debugfs flag to enable the dump for all the Phy registers
  */
 struct csiphy_device {
 	char                           device_name[CAM_CTX_DEV_NAME_MAX_LENGTH];
@@ -298,6 +318,8 @@ struct csiphy_device {
 	struct cam_req_mgr_kmd_ops     ops;
 	struct cam_req_mgr_crm_cb     *crm_cb;
 	bool                           enable_irq_dump;
+	bool                           en_lane_status_reg_dump;
+	bool                           en_full_phy_reg_dump;
 };
 
 /**

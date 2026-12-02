@@ -303,11 +303,20 @@
 		label = "am";
 		interrupt-names = "smp2p-sleepstate-in";
 	};
+
+	disp_pwr_sync: display-power-sync {
+		compatible = "qcom,sde-disp-pwr-sync";
+		qcom,smem-states = <&disp_pwr_gate_smp2p_out 0>;
+		qcom,smem-state-names = "disp-pwr-gate";
+		interrupt-parent = <&disp_pwr_ack_smp2p_in>;
+		interrupts = <0 IRQ_TYPE_EDGE_BOTH>;
+		interrupt-names = "disp-pwr-ack";
+	};
 };
 
 /*
- * Extend the AM SMP2P node from vienna.dtsi with sleepstate in/out
- * children. The upstream node has no label, so reference it by path.
+ * Extend the AM SMP2P node from vienna.dtsi. The upstream node has no label,
+ * so reference it by path.
  */
 &{/soc/qcom,smp2p-am} {
 	am_sleepstate_smp2p_out: sleepstate-out {
@@ -320,6 +329,25 @@
 		interrupt-controller;
 		#interrupt-cells = <2>;
 	};
+
+	disp_pwr_gate_smp2p_out: disp-pwr-gate-out {
+		qcom,entry-name = "disp_pwr_gate";
+		#qcom,smem-state-cells = <1>;
+	};
+
+	disp_pwr_ack_smp2p_in: disp-pwr-ack-in {
+		qcom,entry-name = "disp_pwr_ack";
+		interrupt-controller;
+		#interrupt-cells = <2>;
+	};
+};
+
+/*
+ * This common include precedes the display overlay that defines &mdss_mdp.
+ * Use the base node path so the overlay does not target a later fragment.
+ */
+&{/soc/qcom,mdss_mdp@2000000} {
+	qcom,disp-pwr-sync = <&disp_pwr_sync>;
 };
 
 &battery_charger {
@@ -442,12 +470,12 @@
 	 * sys-therm-2 = skin (pmw6100 AMUX3). The sensor + base zone are defined
 	 * in qcom/vienna-pmw6100-v{1,2}.dtsi (included just above in the same
 	 * overlay); here we augment that zone with the meta graduated thermal
-	 * mitigation shared by redacted_a AND solvang. Passive trip ladder
-	 * + cooling-maps let the kernel autonomously throttle CPU/GPU before the
-	 * battery 57C shutdown trip, surviving the HAL crash/boot-race that caused
-	 * the thermal reboot. Kept here (not in the QC vienna files) so it is
-	 * meta-owned and applies to both devices in one place. The skin zone's
-	 * governor policy is switched to step_wise at init (init.meta.mitigations.rc).
+	 * trip ladder.
+	 *
+	 * Reporting-only on solvang: display-skin-virt already drives cpufreq-cpu0
+	 * and cpufreq-cpu4 from 44C, so binding them here too would leave two zones
+	 * commanding the same cooling devices for one thermal event. Redacted_a has no
+	 * display-skin-virt and keeps its cooling-maps (redacted_a-overlay-common.dtsi).
 	 */
 	sys-therm-2 {
 		polling-delay-passive = <2000>;
@@ -471,28 +499,6 @@
 				type = "passive";
 			};
 		};
-
-		cooling-maps {
-			skin_cpu_silver {
-				trip = <&skin_taper0>;
-				cooling-device = <&CPU0 0 THERMAL_NO_LIMIT>;
-			};
-
-			skin_cpu_gold {
-				trip = <&skin_taper0>;
-				cooling-device = <&CPU4 0 THERMAL_NO_LIMIT>;
-			};
-
-			skin_gpu {
-				trip = <&skin_taper1>;
-				cooling-device = <&msm_gpu 0 THERMAL_NO_LIMIT>;
-			};
-
-			skin_cpu_gold_park {
-				trip = <&skin_taper2>;
-				cooling-device = <&cpu4_pause 0 1>;
-			};
-		};
 	};
 };
 
@@ -502,9 +508,14 @@
 	};
 };
 
+/*
+ * Solvang boards load the SWM image built from aspen.swm.prod_edbv0_1. Board
+ * overlays inherit this; only Redacted_a hardware running Solvang overrides it, in
+ * solvang-fixup.dtsi.
+ */
 &adsp_pas {
 	firmware-name = "adsp.mdt", "adsp_dtb.mdt";
-	subdev-firmware-name = "lpai_wm.mdt", "lpai_am_p1.mdt";
+	subdev-firmware-name = "lpai_wm_edbv0_1.mdt", "lpai_am_p1.mdt";
 };
 
 // Initialize android props node for overlays to add to (product.hardware.sku,
@@ -512,6 +523,7 @@
 &firmware {
 	android_props: android {
 		compatible = "android,firmware";
+		health.battery_connected_to_ap = "1";
 	};
 };
 

@@ -52,6 +52,29 @@ static u8 refcnt;
 #endif
 
 #define TSL2521_MODCLK_PERIOD_NS  1389
+#define MAX_INIT_RETRIES  5
+
+#define TSL2521_WR_REG(reg, val) do {                                    \
+    int _ret = ams_i2c_write(chip->client, chip->shadow, (reg), (val));  \
+    if (_ret < 0) {                                                      \
+        dev_err(&chip->client->dev,                                      \
+                "%s: write reg 0x%02X failed: %d\n",                     \
+                __func__, (reg), _ret);                                  \
+        return _ret;                                                     \
+    }                                                                    \
+} while (0)
+
+#define TSL2521_MOD_REG(reg, mask, val) do {                             \
+    int _ret = ams_i2c_modify(chip->client, chip->shadow, (reg),         \
+                              (mask), (val));                            \
+    if (_ret < 0) {                                                      \
+        dev_err(&chip->client->dev,                                      \
+                "%s: modify reg 0x%02X failed: %d\n",                    \
+                __func__, (reg), _ret);                                  \
+        return _ret;                                                     \
+    }                                                                    \
+} while (0)
+
 /*
  * ID, REVID, AUXID
  */
@@ -81,7 +104,7 @@ MODULE_DEVICE_TABLE(i2c, tsl2521_idtable);
 #define STR2_MAX (256)
 
 
-static void tsl2521_smux_init(struct ams_chip *chip)
+static int tsl2521_smux_init(struct ams_chip *chip)
 {
     /*
      *  The sequencer has 4 steps. Sequence steps are performed
@@ -125,121 +148,103 @@ static void tsl2521_smux_init(struct ams_chip *chip)
     /* --- Step 0 --- */
     /* -------------- */
     /* pd0->M1, pd1->M0, pd2->M0, pd3->M0 */
-    ams_i2c_write(chip->client, chip->shadow,
-                  TSL2521_REG_MEAS_SEQR_STEP0_MOD_PHDX_SMUX_L, 0x56);
+    TSL2521_WR_REG(TSL2521_REG_MEAS_SEQR_STEP0_MOD_PHDX_SMUX_L, 0x56);
 
     /* pd4->M0, pd5->M1 */
-    ams_i2c_write(chip->client, chip->shadow,
-                  TSL2521_REG_MEAS_SEQR_STEP0_MOD_PHDX_SMUX_H, 0x09);
+    TSL2521_WR_REG(TSL2521_REG_MEAS_SEQR_STEP0_MOD_PHDX_SMUX_H, 0x09);
 
     /* -------------- */
     /* --- Step 1 --- */
     /* -------------- */
     /* Flicker step: same routing as step 0 */
     /* pd0->M1, pd1->M0, pd2->M0, pd3->M0 */
-    ams_i2c_write(chip->client, chip->shadow,
-       TSL2521_REG_MEAS_SEQR_STEP1_MOD_PHDX_SMUX_L, 0x56);
+    TSL2521_WR_REG(TSL2521_REG_MEAS_SEQR_STEP1_MOD_PHDX_SMUX_L, 0x56);
 
     /* pd4->M0, pd5->M1; high nibble is the AGC pattern, set by set_agc_mode() */
-    ams_i2c_modify(chip->client, chip->shadow,
-                   TSL2521_REG_MEAS_SEQR_STEP1_MOD_PHDX_SMUX_H, 0x0F, 0x09);
+    TSL2521_MOD_REG(TSL2521_REG_MEAS_SEQR_STEP1_MOD_PHDX_SMUX_H, 0x0F, 0x09);
 
     /* -------------- */
     /* --- Step 2 --- */
     /* -------------- */
-    ams_i2c_write(chip->client, chip->shadow,
-                  TSL2521_REG_MEAS_SEQR_STEP2_MOD_PHDX_SMUX_L, 0);
-    ams_i2c_write(chip->client, chip->shadow,
-                  TSL2521_REG_MEAS_SEQR_STEP2_MOD_PHDX_SMUX_H, 0x10);
+    TSL2521_WR_REG(TSL2521_REG_MEAS_SEQR_STEP2_MOD_PHDX_SMUX_L, 0);
+    TSL2521_WR_REG(TSL2521_REG_MEAS_SEQR_STEP2_MOD_PHDX_SMUX_H, 0x10);
 
     /* -------------- */
     /* --- Step 3 --- */
     /* -------------- */
-    ams_i2c_write(chip->client, chip->shadow,
-                  TSL2521_REG_MEAS_SEQR_STEP3_MOD_PHDX_SMUX_L, 0);
-    ams_i2c_write(chip->client, chip->shadow,
-                  TSL2521_REG_MEAS_SEQR_STEP3_MOD_PHDX_SMUX_H, 0);
+    TSL2521_WR_REG(TSL2521_REG_MEAS_SEQR_STEP3_MOD_PHDX_SMUX_L, 0);
+    TSL2521_WR_REG(TSL2521_REG_MEAS_SEQR_STEP3_MOD_PHDX_SMUX_H, 0);
 
     /* Do not write ALS data to fifo */
-    ams_i2c_write(chip->client, chip->shadow,
-                  TSL2521_REG_MOD_FIFO_DATA_CFG0, 0x0F);
-    ams_i2c_write(chip->client, chip->shadow,
-                  TSL2521_REG_MOD_FIFO_DATA_CFG1, 0x0F);
-    ams_i2c_write(chip->client, chip->shadow,
-                  TSL2521_REG_MOD_FIFO_DATA_CFG2, 0x0F);
+    TSL2521_WR_REG(TSL2521_REG_MOD_FIFO_DATA_CFG0, 0x0F);
+    TSL2521_WR_REG(TSL2521_REG_MOD_FIFO_DATA_CFG1, 0x0F);
+    TSL2521_WR_REG(TSL2521_REG_MOD_FIFO_DATA_CFG2, 0x0F);
 
-    ams_i2c_write(chip->client, chip->shadow,
-                  TSL2521_REG_CFG1, 0x60);
-    ams_i2c_write(chip->client, chip->shadow,
-                  TSL2521_REG_TRIGGER_MODE, 0x0);
-    ams_i2c_write(chip->client, chip->shadow,
-                  TSL2521_REG_MEAS_SEQR_RESIDUAL_1_AND_WAIT, 0x0f);
+    TSL2521_WR_REG(TSL2521_REG_CFG1, 0x60);
+    TSL2521_WR_REG(TSL2521_REG_TRIGGER_MODE, 0x0);
+    TSL2521_WR_REG(TSL2521_REG_MEAS_SEQR_RESIDUAL_1_AND_WAIT, 0x0f);
     /* Residual measurement off for flicker */
-    ams_i2c_write(chip->client, chip->shadow,
-                  TSL2521_REG_MEAS_SEQR_RESIDUAL_0, 0x00);
+    TSL2521_WR_REG(TSL2521_REG_MEAS_SEQR_RESIDUAL_0, 0x00);
 
     /* RESERVED_3 must be 0x3; residual auto-recalib and Nth-iteration enables */
-    ams_i2c_write(chip->client, chip->shadow,
-                  TSL2521_REG_MOD_CALIB_CFG2, 0xF3);
+    TSL2521_WR_REG(TSL2521_REG_MOD_CALIB_CFG2, 0xF3);
 
     /* Max modulator gain 4096x, AGC predict gain reduction 4 */
-    ams_i2c_write(chip->client, chip->shadow,
-                  TSL2521_REG_CFG8, 0xD4);
+    TSL2521_WR_REG(TSL2521_REG_CFG8, 0xD4);
 
     /* ALS scale 4, AGC saturation double step down */
-    ams_i2c_write(chip->client, chip->shadow,
-                  TSL2521_REG_MEAS_MODE0, 0x44);
+    TSL2521_WR_REG(TSL2521_REG_MEAS_MODE0, 0x44);
 
     /* LOWPOWER_IDLE */
-    ams_i2c_write(chip->client, chip->shadow,
-                  TSL2521_REG_CFG0, 0x20);
+    TSL2521_WR_REG(TSL2521_REG_CFG0, 0x20);
 
     /* Seed per-step modulator gains */
-    ams_i2c_write(chip->client, chip->shadow,
-                  TSL2521_REG_MEAS_SEQR_STEP0_MOD_GAINX_L, 0x88);
-    ams_i2c_write(chip->client, chip->shadow,
-                  TSL2521_REG_MEAS_SEQR_STEP1_MOD_GAINX_L, 0x88);
+    TSL2521_WR_REG(TSL2521_REG_MEAS_SEQR_STEP0_MOD_GAINX_L, 0x88);
+    TSL2521_WR_REG(TSL2521_REG_MEAS_SEQR_STEP1_MOD_GAINX_L, 0x88);
 
     /* MOD_GAIN_SELECT, bits [5:4]; must be set before the sequencer runs */
-    ams_i2c_modify(chip->client, chip->shadow,
-                   TSL2521_REG_MOD_GAIN_H, 0x30, 0x30);
+    TSL2521_MOD_REG(TSL2521_REG_MOD_GAIN_H, 0x30, 0x30);
 
+    return 0;
 }
 
-static void tsl2521_sequencer_init(struct ams_chip *chip)
+static int tsl2521_sequencer_init(struct ams_chip *chip)
 {
     /* Assign ALS to sequencer step 0 */
-    ams_i2c_modify(chip->client, chip->shadow,
-                   TSL2521_REG_MEAS_SEQR_ALS_FD_1,
-                   TSL2521_MASK_MEASUREMENT_SEQUENCER_ALS_PATTERN,
-                   0x01);
+    TSL2521_MOD_REG(TSL2521_REG_MEAS_SEQR_ALS_FD_1,
+                    TSL2521_MASK_MEASUREMENT_SEQUENCER_ALS_PATTERN,
+                    0x01);
 
     /* Assign Flicker to sequencer step 1 */
-    ams_i2c_modify(chip->client, chip->shadow,
-		   TSL2521_REG_MEAS_SEQR_FD_0,
-		   TSL2521_MASK_MEASUREMENT_SEQUENCER_MOD0_FD_PATTERN,
-		   0x02);
+    TSL2521_MOD_REG(TSL2521_REG_MEAS_SEQR_FD_0,
+                    TSL2521_MASK_MEASUREMENT_SEQUENCER_MOD0_FD_PATTERN,
+                    0x02);
+
+    return 0;
 }
 
-static void tsl2521_set_sample_time(struct ams_chip *chip, uint16_t time)
+static int tsl2521_set_sample_time(struct ams_chip *chip, uint16_t time)
 {
     chip->sample_time = time;
 
-    ams_i2c_write(chip->client, chip->shadow,
-                  TSL2521_REG_SAMPLE_TIME0, (uint8_t)((uint16_t)time & 0x00FF));
-    ams_i2c_write(chip->client, chip->shadow,
-                  TSL2521_REG_SAMPLE_TIME1, (uint8_t)(((uint16_t)time & 0x0700) >> 8));
+    TSL2521_WR_REG(TSL2521_REG_SAMPLE_TIME0,
+                   (uint8_t)((uint16_t)time & 0x00FF));
+    TSL2521_WR_REG(TSL2521_REG_SAMPLE_TIME1,
+                   (uint8_t)(((uint16_t)time & 0x0700) >> 8));
+
+    return 0;
 }
 
-static void tsl2521_set_wait_time(struct ams_chip *chip, uint8_t time)
+static int tsl2521_set_wait_time(struct ams_chip *chip, uint8_t time)
 {
     chip->wait_time = time;
 
-    ams_i2c_write(chip->client, chip->shadow, TSL2521_REG_WTIME, time);
+    TSL2521_WR_REG(TSL2521_REG_WTIME, time);
 
+    return 0;
 }
 
-static void tsl2521_set_agc_enable(struct ams_chip *chip, uint8_t on_off)
+static int tsl2521_set_agc_enable(struct ams_chip *chip, uint8_t on_off)
 {
     /* Enable / Disable AGC */
     uint8_t reg_value;
@@ -251,14 +256,14 @@ static void tsl2521_set_agc_enable(struct ams_chip *chip, uint8_t on_off)
         reg_value = 0;
     }
 
-    ams_i2c_modify(chip->client, chip->shadow,
-                   TSL2521_REG_MOD_CALIB_CFG2,
-                   TSL2521_MASK_MOD_CALIB_NTH_ITERATION_AGC_ENABLE,
-                   reg_value);
+    TSL2521_MOD_REG(TSL2521_REG_MOD_CALIB_CFG2,
+                    TSL2521_MASK_MOD_CALIB_NTH_ITERATION_AGC_ENABLE,
+                    reg_value);
 
+    return 0;
 }
 
-static void tsl2521_set_agc_mode(struct ams_chip *chip, uint8_t mode)
+static int tsl2521_set_agc_mode(struct ams_chip *chip, uint8_t mode)
 {
     uint8_t on_off;
     chip->agc_mode = mode;
@@ -266,61 +271,53 @@ static void tsl2521_set_agc_mode(struct ams_chip *chip, uint8_t mode)
     switch (mode) {
     case 1:
         /* Turn on Saturation AGC */
-        ams_i2c_modify(chip->client, chip->shadow,
-                       TSL2521_REG_MEAS_SEQR_STEP1_MOD_PHDX_SMUX_H,
-                       TSL2521_MASK_MEASUREMENT_SEQUENCER_AGC_ASAT_PATTERN,
-                       0xF0);
+        TSL2521_MOD_REG(TSL2521_REG_MEAS_SEQR_STEP1_MOD_PHDX_SMUX_H,
+                        TSL2521_MASK_MEASUREMENT_SEQUENCER_AGC_ASAT_PATTERN,
+                        0xF0);
 
         /* Turn off Predict AGC */
-        ams_i2c_modify(chip->client, chip->shadow,
-                       TSL2521_REG_MEAS_SEQR_STEP2_MOD_PHDX_SMUX_H,
-                       TSL2521_MASK_MEASUREMENT_SEQUENCER_AGC_PREDICT_PATTERN,
-                       0x00);
+        TSL2521_MOD_REG(TSL2521_REG_MEAS_SEQR_STEP2_MOD_PHDX_SMUX_H,
+                        TSL2521_MASK_MEASUREMENT_SEQUENCER_AGC_PREDICT_PATTERN,
+                        0x00);
 
         on_off = 1;
         break;
 
     case 2:
         /* Turn on Predict AGC */
-        ams_i2c_modify(chip->client, chip->shadow,
-                       TSL2521_REG_MEAS_SEQR_STEP2_MOD_PHDX_SMUX_H,
-                       TSL2521_MASK_MEASUREMENT_SEQUENCER_AGC_PREDICT_PATTERN,
-                       0xF0);
+        TSL2521_MOD_REG(TSL2521_REG_MEAS_SEQR_STEP2_MOD_PHDX_SMUX_H,
+                        TSL2521_MASK_MEASUREMENT_SEQUENCER_AGC_PREDICT_PATTERN,
+                        0xF0);
 
         /* Turn off Saturation AGC */
-        ams_i2c_modify(chip->client, chip->shadow,
-                       TSL2521_REG_MEAS_SEQR_STEP1_MOD_PHDX_SMUX_H,
-                       TSL2521_MASK_MEASUREMENT_SEQUENCER_AGC_ASAT_PATTERN,
-                       0x00);
+        TSL2521_MOD_REG(TSL2521_REG_MEAS_SEQR_STEP1_MOD_PHDX_SMUX_H,
+                        TSL2521_MASK_MEASUREMENT_SEQUENCER_AGC_ASAT_PATTERN,
+                        0x00);
         on_off = 1;
         break;
 
     case 3:
         /* Turn on both Saturation AGC and Predict AGC */
-        ams_i2c_modify(chip->client, chip->shadow,
-                       TSL2521_REG_MEAS_SEQR_STEP1_MOD_PHDX_SMUX_H,
-                       TSL2521_MASK_MEASUREMENT_SEQUENCER_AGC_ASAT_PATTERN,
-                       0xF0);
+        TSL2521_MOD_REG(TSL2521_REG_MEAS_SEQR_STEP1_MOD_PHDX_SMUX_H,
+                        TSL2521_MASK_MEASUREMENT_SEQUENCER_AGC_ASAT_PATTERN,
+                        0xF0);
 
-        ams_i2c_modify(chip->client, chip->shadow,
-                       TSL2521_REG_MEAS_SEQR_STEP2_MOD_PHDX_SMUX_H,
-                       TSL2521_MASK_MEASUREMENT_SEQUENCER_AGC_PREDICT_PATTERN,
-                       0xF0);
+        TSL2521_MOD_REG(TSL2521_REG_MEAS_SEQR_STEP2_MOD_PHDX_SMUX_H,
+                        TSL2521_MASK_MEASUREMENT_SEQUENCER_AGC_PREDICT_PATTERN,
+                        0xF0);
         on_off = 1;
         break;
 
     case 0:
     default:
         /* Disable all AGC */
-        ams_i2c_modify(chip->client, chip->shadow,
-                       TSL2521_REG_MEAS_SEQR_STEP1_MOD_PHDX_SMUX_H,
-                       TSL2521_MASK_MEASUREMENT_SEQUENCER_AGC_ASAT_PATTERN,
-                       0x00);
+        TSL2521_MOD_REG(TSL2521_REG_MEAS_SEQR_STEP1_MOD_PHDX_SMUX_H,
+                        TSL2521_MASK_MEASUREMENT_SEQUENCER_AGC_ASAT_PATTERN,
+                        0x00);
 
-        ams_i2c_modify(chip->client, chip->shadow,
-                       TSL2521_REG_MEAS_SEQR_STEP2_MOD_PHDX_SMUX_H,
-                       TSL2521_MASK_MEASUREMENT_SEQUENCER_AGC_PREDICT_PATTERN,
-                       0x00);
+        TSL2521_MOD_REG(TSL2521_REG_MEAS_SEQR_STEP2_MOD_PHDX_SMUX_H,
+                        TSL2521_MASK_MEASUREMENT_SEQUENCER_AGC_PREDICT_PATTERN,
+                        0x00);
 
         on_off = 0;
         break;
@@ -329,23 +326,24 @@ static void tsl2521_set_agc_mode(struct ams_chip *chip, uint8_t mode)
     }
 
     /* Set for every iteration */
-    ams_i2c_modify(chip->client, chip->shadow,
-                   TSL2521_REG_MOD_CALIB_CFG0,
-                   TSL2521_MASK_MOD_CALIB_NTH_ITERATION,
-                   1);
+    TSL2521_MOD_REG(TSL2521_REG_MOD_CALIB_CFG0,
+                    TSL2521_MASK_MOD_CALIB_NTH_ITERATION,
+                    1);
 
 
-    tsl2521_set_agc_enable(chip, on_off);
+    return tsl2521_set_agc_enable(chip, on_off);
 }
 
-static void tsl2521_set_agc_num_samples(struct ams_chip *chip, uint16_t num_samples)
+static int tsl2521_set_agc_num_samples(struct ams_chip *chip, uint16_t num_samples)
 {
     chip->agc_num_samples = num_samples;
 
-    ams_i2c_write(chip->client, chip->shadow,
-                  TSL2521_REG_AGC_NR_SAMPLES_LO, (uint8_t)((uint16_t)num_samples & 0x00FF));
-    ams_i2c_write(chip->client, chip->shadow,
-                  TSL2521_REG_AGC_NR_SAMPLES_HI, (uint8_t)(((uint16_t)num_samples & 0x0700) >> 8));
+    TSL2521_WR_REG(TSL2521_REG_AGC_NR_SAMPLES_LO,
+                   (uint8_t)((uint16_t)num_samples & 0x00FF));
+    TSL2521_WR_REG(TSL2521_REG_AGC_NR_SAMPLES_HI,
+                   (uint8_t)(((uint16_t)num_samples & 0x0700) >> 8));
+
+    return 0;
 }
 
 void tsl2521_clear_sai(struct ams_chip *chip)
@@ -759,8 +757,22 @@ static int init_irq(struct ams_chip *chip)
     if (chip->platform_data->poll_period == 0) {
         /*** Use Interrupt I/O instead of polled ***/
         /***** Setup GPIO IRQ handler *****/
+        if (chip->client->irq <= 0) {
+            dev_err(&chip->client->dev, "No IRQ defined in DT (client->irq=%d)\n",
+                    chip->client->irq);
+            return -1;
+        }
         default_irq_trigger =
             irqd_get_trigger_type(irq_get_irq_data(chip->client->irq));
+        if (default_irq_trigger == IRQ_TYPE_NONE) {
+            dev_warn(&chip->client->dev,
+                     "%s: DT trigger type is NONE, forcing IRQ_TYPE_LEVEL_LOW\n",
+                     __func__);
+            default_irq_trigger = IRQ_TYPE_LEVEL_LOW;
+        }
+        ams_i2c_write_direct(chip->client, TSL2521_REG_INTENAB, 0x00);
+        ams_i2c_write_direct(chip->client, TSL2521_REG_STATUS, 0xFF);
+        ams_i2c_write_direct(chip->client, TSL2521_REG_STATUS, 0x00);
         ret = devm_request_threaded_irq(&chip->client->dev, chip->client->irq,
                                         NULL, &tsl2521_irq,
                                         default_irq_trigger |
@@ -768,7 +780,8 @@ static int init_irq(struct ams_chip *chip)
                                         IRQF_ONESHOT,
                                         dev_name(&chip->client->dev), chip);
         if (ret) {
-            dev_err(&chip->client->dev, "Failed to request irq %d\n", chip->client->irq);
+            dev_err(&chip->client->dev, "Failed to request irq %d (ret=%d)\n",
+                    chip->client->irq, ret);
             return -1;
         }
         ams_i2c_write_direct(chip->client, TSL2521_REG_STATUS, 0x00);
@@ -864,32 +877,157 @@ static int compare_ids(const struct device_ids *expected, struct device_ids *act
 
 static int ams_tsl2521_init_general(struct ams_chip *chip)
 {
+    int ret;
 
     if (chip->input) {
 
-        tsl2521_smux_init(chip);
-        tsl2521_sequencer_init(chip);
+        ret = tsl2521_smux_init(chip);
+        if (ret < 0)
+            return ret;
+
+        ret = tsl2521_sequencer_init(chip);
+        if (ret < 0)
+            return ret;
 
         if (init_device_tree_general(chip)) {
-            tsl2521_set_sample_time(chip, chip->sample_time);
+            ret = tsl2521_set_sample_time(chip, chip->sample_time);
+            if (ret < 0)
+                return ret;
             chip->sampling_rate = (1000*1000*1000)/((chip->sample_time+1)*TSL2521_MODCLK_PERIOD_NS);
-            tsl2521_set_wait_time(chip, chip->wait_time);
-            tsl2521_set_agc_num_samples(chip, chip->agc_num_samples);
-            tsl2521_set_agc_mode(chip, chip->agc_mode);
+            ret = tsl2521_set_wait_time(chip, chip->wait_time);
+            if (ret < 0)
+                return ret;
+            ret = tsl2521_set_agc_num_samples(chip, chip->agc_num_samples);
+            if (ret < 0)
+                return ret;
+            ret = tsl2521_set_agc_mode(chip, chip->agc_mode);
+            if (ret < 0)
+                return ret;
             return 0;
         }
     }
     return -ENODEV;
 }
 
+/* Registers written once by init; a mask of 0x00 compares all bits.
+ * Registers the hardware or feature drivers change at runtime are excluded. */
+static const struct tsl2521_verify_reg {
+    uint8_t reg;
+    uint8_t mask;
+} tsl2521_verify_regs[] = {
+    { TSL2521_REG_ENABLE,                       0x01 },
+    { TSL2521_REG_CFG0,                         0x00 },
+    { TSL2521_REG_CFG1,                         0x00 },
+    { TSL2521_REG_CFG8,                         0x00 },
+    { TSL2521_REG_MEAS_MODE0,
+      (uint8_t)~TSL2521_MASK_MEASUREMENT_SEQUENCER_SINGLE_SHOT },
+    { TSL2521_REG_TRIGGER_MODE,                 0x00 },
+    { TSL2521_REG_WTIME,                        0x00 },
+    { TSL2521_REG_SAMPLE_TIME0,                 0x00 },
+    { TSL2521_REG_SAMPLE_TIME1,                 0x00 },
+    { TSL2521_REG_AGC_NR_SAMPLES_LO,            0x00 },
+    { TSL2521_REG_AGC_NR_SAMPLES_HI,            0x00 },
+    { TSL2521_REG_MOD_CALIB_CFG0,               0x00 },
+    { TSL2521_REG_MOD_CALIB_CFG2,               0x00 },
+    { TSL2521_REG_MOD_GAIN_H,                   0x30 },
+    { TSL2521_REG_MEAS_SEQR_RESIDUAL_0,         0x00 },
+    { TSL2521_REG_MEAS_SEQR_RESIDUAL_1_AND_WAIT, 0x00 },
+    { TSL2521_REG_MEAS_SEQR_STEP0_MOD_PHDX_SMUX_L, 0x00 },
+    { TSL2521_REG_MEAS_SEQR_STEP0_MOD_PHDX_SMUX_H, 0x00 },
+    { TSL2521_REG_MEAS_SEQR_STEP1_MOD_PHDX_SMUX_L, 0x00 },
+    { TSL2521_REG_MEAS_SEQR_STEP1_MOD_PHDX_SMUX_H, 0x0F },
+    { TSL2521_REG_MEAS_SEQR_STEP2_MOD_PHDX_SMUX_L, 0x00 },
+    { TSL2521_REG_MEAS_SEQR_STEP2_MOD_PHDX_SMUX_H, 0x0F },
+    { TSL2521_REG_MEAS_SEQR_STEP3_MOD_PHDX_SMUX_L, 0x00 },
+    { TSL2521_REG_MEAS_SEQR_STEP3_MOD_PHDX_SMUX_H, 0x00 },
+    { TSL2521_REG_MEAS_SEQR_ALS_FD_1,
+      TSL2521_MASK_MEASUREMENT_SEQUENCER_ALS_PATTERN },
+    { TSL2521_REG_MEAS_SEQR_FD_0,
+      TSL2521_MASK_MEASUREMENT_SEQUENCER_MOD0_FD_PATTERN },
+};
+
+static int tsl2521_config_reg_check(struct ams_chip *chip)
+{
+    struct device *dev = &chip->client->dev;
+    int mismatches = 0;
+    int i;
+
+    for (i = 0; i < ARRAY_SIZE(tsl2521_verify_regs); i++) {
+        const struct tsl2521_verify_reg *v = &tsl2521_verify_regs[i];
+        uint8_t mask = v->mask ? v->mask : 0xFF;
+        uint8_t hw = 0;
+        int ret;
+
+        ret = ams_i2c_read(chip->client, v->reg, &hw);
+        if (ret < 0) {
+            dev_err(dev, "%s: read reg 0x%02X failed: %d\n",
+                    __func__, v->reg, ret);
+            return ret;
+        }
+
+        if ((hw & mask) != (chip->shadow[v->reg] & mask)) {
+            dev_warn(dev, "%s: reg 0x%02X mismatch: hw=0x%02X expected=0x%02X\n",
+                     __func__, v->reg, hw, chip->shadow[v->reg]);
+            mismatches++;
+        }
+    }
+
+    return mismatches;
+}
+
+/* Returns 0 if the core configuration still matches the shadow, 1 if it was
+ * lost and restored by re-initialization, or a negative error. */
+int tsl2521_verify_and_reinit(struct ams_chip *chip)
+{
+    struct device *dev = &chip->client->dev;
+    int ret;
+
+    ret = tsl2521_config_reg_check(chip);
+    if (ret < 0)
+        return ret;
+    if (ret == 0)
+        return 0;
+
+    dev_warn(dev, "%s: core config lost, re-initializing\n", __func__);
+
+    /* PON first, then wait out tWAKEUP in case the chip lost power. */
+    ret = ams_i2c_modify(chip->client, chip->shadow,
+                         TSL2521_REG_ENABLE, 0x01, 0x01);
+    if (ret < 0) {
+        dev_err(dev, "%s: cannot set PON: %d\n", __func__, ret);
+        return ret;
+    }
+    msleep(3);
+
+    ret = ams_tsl2521_init_general(chip);
+    if (ret < 0) {
+        dev_err(dev, "%s: re-init failed: %d\n", __func__, ret);
+        return ret;
+    }
+
+    ret = tsl2521_flicker_recover(chip);
+    if (ret < 0) {
+        dev_err(dev, "%s: flicker recovery failed: %d\n", __func__, ret);
+        return ret;
+    }
+
+    ret = tsl2521_config_reg_check(chip);
+    if (ret < 0)
+        return ret;
+    if (ret > 0) {
+        dev_err(dev, "%s: %d registers still wrong after re-init\n",
+                __func__, ret);
+        return -EIO;
+    }
+
+    return 1;
+}
+
 static int init_features(struct ams_chip *chip)
 {
 
-    if (ams_tsl2521_init_general(chip)) {
-        goto als_failed;
-    }
     if (ams_tsl2521_init_als(chip)) {
-        goto als_failed;
+        return -ENODEV;
     }
     if (ams_tsl2521_init_fifo(chip)) {
         goto fifo_failed;
@@ -908,8 +1046,6 @@ flicker_failed:
     ams_tsl2521_remove_fifo(chip);
 fifo_failed:
     ams_tsl2521_remove_als(chip);
-    return -ENODEV;
-als_failed:
     return -ENODEV;
 }
 
@@ -1043,23 +1179,49 @@ static void delayed_init_work(struct work_struct *work)
 
     AMS_MUTEX_LOCK(&chip->lock);
     ret = validate_device(chip);
-    if (ret < 0) {
-        AMS_MUTEX_UNLOCK(&chip->lock);
-        dev_err(dev, "Probe failed: %d\n", ret);
-        return;
-    }
-    if (!get_platform_data(chip)) {
+    if (ret < 0)
+        goto retry;
+
+    if (!chip->input) {
+        /* One-time registrations; not safe to repeat on retries. */
+        if (get_platform_data(chip)) {
+            AMS_MUTEX_UNLOCK(&chip->lock);
+            dev_err(dev, "delayed init failed\n");
+            return;
+        }
         power_device(chip, 1);
-        if (!init_input_device(chip)) {
-            if (!init_features(chip)) {
-                AMS_MUTEX_UNLOCK(&chip->lock);
-                dev_info(dev, "delayed init success\n");
-                return;
-            }
+        if (init_input_device(chip)) {
+            AMS_MUTEX_UNLOCK(&chip->lock);
+            dev_err(dev, "delayed init failed\n");
+            return;
         }
     }
+
+    ret = ams_tsl2521_init_general(chip);
+    if (ret < 0)
+        goto retry;
+
+    if (init_features(chip)) {
+        AMS_MUTEX_UNLOCK(&chip->lock);
+        dev_err(dev, "delayed init failed\n");
+        return;
+    }
+    chip->init_retry_count = 0;
     AMS_MUTEX_UNLOCK(&chip->lock);
-    dev_err(dev, "delayed init failed\n");
+    dev_info(dev, "delayed init success\n");
+    return;
+
+retry:
+    AMS_MUTEX_UNLOCK(&chip->lock);
+    if (chip->init_retry_count < MAX_INIT_RETRIES) {
+        chip->init_retry_count++;
+        dev_warn(dev, "Init failed (%d), retry %d/%d in 1s\n",
+                 ret, chip->init_retry_count, MAX_INIT_RETRIES);
+        schedule_delayed_work(&chip->delayed_init, msecs_to_jiffies(1000));
+        return;
+    }
+    dev_err(dev, "Init failed after %d retries: %d\n",
+            MAX_INIT_RETRIES, ret);
 }
 
 static int device_probe(struct i2c_client *client)
@@ -1110,6 +1272,23 @@ static int device_suspend(struct device *dev)
 
 static int device_resume(struct device *dev)
 {
+    struct ams_chip *chip = dev_get_drvdata(dev);
+
+    if (!chip || !chip->platform_data)
+        return 0;
+
+    dev_info(dev, "%s\n", __func__);
+    AMS_MUTEX_LOCK(&chip->lock);
+    if (chip->wake_irq)
+        irq_set_irq_wake(chip->client->irq, 0);
+    /*
+     * tsl2521_irq() ignores all interrupts while in_suspend is set. The level IRQ
+     * stays asserted, so an interrupt that came during suspend comes again.
+     */
+    chip->in_suspend = 0;
+    chip->irq_pending = 0;
+    AMS_MUTEX_UNLOCK(&chip->lock);
+
     return 0;
 }
 
@@ -1158,6 +1337,10 @@ static struct i2c_driver ams_driver = {
 };
 
 module_i2c_driver(ams_driver);
+
+#if IS_ENABLED(CONFIG_SENSORS_TSL2521_KUNIT_TEST)
+#include "ams_tsl2521_test.c"
+#endif
 
 MODULE_AUTHOR("AMS AOS Software<cs.americas@ams.com>");
 MODULE_DESCRIPTION("AMS sensor driver");

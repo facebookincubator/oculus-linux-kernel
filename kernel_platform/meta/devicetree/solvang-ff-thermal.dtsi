@@ -1,13 +1,11 @@
 /* SPDX-License-Identifier: GPL-2.0 */
 /*
- * Board thermistors sys-therm-3 (PMIC GPIO11 / AMUX2) and sys-therm-4
- * (AMUX_THM4_RID). Only the Solvang FF boards populate these; NED, benchtop,
- * SIP and EDB leave both nets open. An open net is not detectable anywhere in
- * the read path -- adc_code_to_resistance() saturates to INT_MAX and
- * qcom_vadc_map_voltage_temp() clamps to adcmap7_100k[0].y = -40960, returning
- * success -- so a depopulated thermistor reads as a healthy -40.96 C sensor.
- * That value then feeds the display-skin-virt VTS formula and silently drags
- * the virtual skin temperature ~36 C low, disabling skin mitigation.
+ * Board thermistors sys-therm-3 and sys-therm-4, populated only on the Solvang FF
+ * boards; NED, benchtop, SIP and EDB leave both nets open.
+ *
+ * FF-only because an open net is not detectable in the read path: it saturates to
+ * INT_MAX and clamps to adcmap7_100k[0].y, so a depopulated thermistor reads as a
+ * healthy -40.96 C and drags display-skin-virt ~36 C low.
  */
 
 #include <dt-bindings/iio/qcom,spmi-adc5-gen4-pmw6100.h>
@@ -24,9 +22,6 @@
 	pinctrl-names = "default";
 	pinctrl-0 = <&sys_therm_3_default>;
 
-	/*
-	 * Thermistor on PMIC GPIO 11 (routed via AMUX2, channel 0x4B with 100k PU).
-	 */
 	pmw6100_sys_therm_3 {
 		reg = <PMW6100_ADC5_GEN4_AMUX2_AMUX_02_100K_PU(0, PMW6100_SID)>;
 		label = "pmw6100_sys_therm_3";
@@ -79,6 +74,136 @@
 				temperature = <125000>;
 				hysteresis = <1000>;
 				type = "passive";
+			};
+		};
+	};
+
+	/*
+	 * Kernel skin taper for the window before the thermal HAL starts. No
+	 * thermal-governor property: it is not parsed on 6.12, so step_wise comes
+	 * from the Kconfig choice default (redacted_a_gki.fragment).
+	 *
+	 * Only cpufreq cdevs, and no other solvang zone binds them. That matters at
+	 * the sys.boot_completed handoff: a disabled zone keeps its instances and
+	 * __thermal_cdev_update() takes the max across them, so a shared cdev could
+	 * stay pinned by this zone's stale target. cpu4_pause is left out for that
+	 * reason - vienna's pmw6100_tz already binds it.
+	 */
+	display-skin-virt {
+		polling-delay-passive = <3000>;
+		polling-delay = <3000>;
+		thermal-sensors = <&display_virtual_sensor>;
+
+		trips {
+			display_skin_virt_taper0: passive-config0 {
+				temperature = <44000>;
+				hysteresis = <1000>;
+				type = "passive";
+			};
+
+			display_skin_virt_taper1: passive-config1 {
+				temperature = <45000>;
+				hysteresis = <1000>;
+				type = "passive";
+			};
+
+			display_skin_virt_taper2: passive-config2 {
+				temperature = <46000>;
+				hysteresis = <1000>;
+				type = "passive";
+			};
+
+			display_skin_virt_taper3: passive-config3 {
+				temperature = <47000>;
+				hysteresis = <1000>;
+				type = "passive";
+			};
+		};
+
+		/*
+		 * min == max so a crossed trip lands in one poll rather than ramping
+		 * a step per 3s. Rungs start at 1: step_wise requests
+		 * clamp(cur_state + 1, lower, upper), so a rung pinned to 0 can only
+		 * ever request 0, which is a cpufreq cdev's no-cap state. State 8 is
+		 * the bottom of the OPP table (249600 kHz silver, 518400 kHz gold).
+		 */
+		cooling-maps {
+			display_skin_virt_cpu_silver0 {
+				trip = <&display_skin_virt_taper0>;
+				cooling-device = <&CPU0 1 1>;
+			};
+
+			display_skin_virt_cpu_gold0 {
+				trip = <&display_skin_virt_taper0>;
+				cooling-device = <&CPU4 1 1>;
+			};
+
+			display_skin_virt_cpu_silver1 {
+				trip = <&display_skin_virt_taper1>;
+				cooling-device = <&CPU0 2 2>;
+			};
+
+			display_skin_virt_cpu_gold1 {
+				trip = <&display_skin_virt_taper1>;
+				cooling-device = <&CPU4 2 2>;
+			};
+
+			display_skin_virt_cpu_silver2 {
+				trip = <&display_skin_virt_taper2>;
+				cooling-device = <&CPU0 3 3>;
+			};
+
+			display_skin_virt_cpu_gold2 {
+				trip = <&display_skin_virt_taper2>;
+				cooling-device = <&CPU4 3 3>;
+			};
+
+			display_skin_virt_cpu_silver3 {
+				trip = <&display_skin_virt_taper3>;
+				cooling-device = <&CPU0 8 8>;
+			};
+
+			display_skin_virt_cpu_gold3 {
+				trip = <&display_skin_virt_taper3>;
+				cooling-device = <&CPU4 8 8>;
+			};
+		};
+	};
+};
+
+&soc {
+	/*
+	 * Coefficients mirror the userspace VTS formula in
+	 * device/meta/solvang/solvang/configs/thermal/thermal_info_config_vts.json,
+	 * scaled by COEFFICIENT_SCALAR (10000); intercept is its "Bias", already in
+	 * millidegrees. Charging and discharging share one fit today, but the driver
+	 * requires both children, so it is spelled out twice.
+	 */
+	display_virtual_sensor: display_virtual_sensor {
+		compatible = "meta,thermal-virtual-sensor";
+		label = "solvang_sensor";
+		status = "ok";
+		#thermal-sensor-cells = <0>;
+
+		/*
+		 * Do not gate probe on the "battery" supply: it comes from pmic_glink,
+		 * so it lands ~9s after the sys-therm channels this sensor reads and
+		 * would cost most of the boot window. The blend settles on the
+		 * discharging fit, which becomes a real choice once the fits diverge.
+		 */
+		meta,no-charge-state-tracking;
+
+		thermal-zones = "sys-therm-0", "sys-therm-4", "sys-therm-3";
+
+		coefficients {
+			charging {
+				tz-coefficients = <4752 7500 (-2497)>;
+				intercept = <337>;
+			};
+
+			discharging {
+				tz-coefficients = <4752 7500 (-2497)>;
+				intercept = <337>;
 			};
 		};
 	};

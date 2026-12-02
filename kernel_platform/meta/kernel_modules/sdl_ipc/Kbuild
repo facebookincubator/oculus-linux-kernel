@@ -1,4 +1,4 @@
 ccflags-y += -I$(srctree)/drivers/rpmsg
 obj-m := sdl_ipc.o
-sdl_ipc-y := sdl_ipc_instance.o sdl_ipc_datalink.o sdl_ipc_transport.o sdl_ipc_session.o
+sdl_ipc-y := sdl_ipc_instance.o sdl_ipc_datalink.o sdl_ipc_transport.o sdl_ipc_session.o sdl_ipc_wake.o
 sdl_ipc-$(CONFIG_SDL_IPC_REMOTE_WAKE_SW6100) += sdl_ipc_remote_wake_sw6100.o

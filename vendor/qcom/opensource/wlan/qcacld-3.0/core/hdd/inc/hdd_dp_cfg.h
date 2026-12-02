@@ -1232,7 +1232,7 @@
  * <ini>
  * rx_wakelock_timeout - Amount of time to hold wakelock for RX unicast packets
  * @Min: 0
- * @Max: 100
+ * @Max: 500
  * @Default: 50
  *
  * This ini item configures the amount of time, in milliseconds, that the driver
@@ -1249,7 +1249,7 @@
  */
 #define CFG_DP_RX_WAKELOCK_TIMEOUT \
 	CFG_INI_UINT("rx_wakelock_timeout", \
-	0, 100, 50, CFG_VALUE_OR_DEFAULT, \
+	0, 500, 50, CFG_VALUE_OR_DEFAULT, \
 	"Amount of time to hold wakelock for RX unicast packets")
 
 /*

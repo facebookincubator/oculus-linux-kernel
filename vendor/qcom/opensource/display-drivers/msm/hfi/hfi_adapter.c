@@ -9,7 +9,10 @@
 #include <linux/atomic.h>
 #include <linux/delay.h>
 #include <linux/ktime.h>
+#include <linux/jiffies.h>
+#include <linux/workqueue.h>
 #if IS_ENABLED(CONFIG_QTI_HFI_CORE)
+#include <linux/remoteproc/qcom_rproc.h>
 #include "hfi_interface.h"
 #include "hfi_commands_display.h"
 #endif
@@ -36,6 +39,29 @@
 #define MIN_USLEEP_RANGE 30000
 #define MAX_USLEEP_RANGE 40000
 #define HFI_CORE_SSR_ERROR -1
+
+/*
+ * A wedged DCP fails every command, so require several consecutive timeouts
+ * before restarting it - one slow command must not take down the subsystem.
+ * At MAX_TRY_COUNT * HFI_APADTER_STEP_US this is roughly 6s of no progress.
+ */
+#define RSP_TIMEOUT_ESCALATE_COUNT 3
+
+/*
+ * Floor between recovery attempts. hfi_core_dcp_fatal_irq_handler() panics the
+ * AP if a fatal IRQ arrives while SSR handling is disabled, so a restart loop
+ * is strictly worse than the wedge it is meant to clear.
+ */
+#define RECOVERY_MIN_INTERVAL_MS 30000
+
+/*
+ * Four consecutive frame-event timeouts means the DCP is not completing frames
+ * at all, so the display is already dead from the user's point of view. This is
+ * the earliest detector we have - every frame issues one of these waits, whereas
+ * the blocking commands counted above only accompany mode changes and can take
+ * ~30s to expose the same wedge.
+ */
+#define EVENT_TIMEOUT_ESCALATE_COUNT 4
 
 /* Buffer id specific macros */
 #define CLIENT_ID_MASK 0xFF //LSB 8 bits are for storing client_id
@@ -383,6 +409,7 @@ static void handle_ssr_end(struct hfi_adapter_t *adapter)
 {
 	int ret = 0;
 	struct hfi_client_t *client;
+	struct hfi_core_open_params open_params;
 
 	if (!adapter) {
 		HFI_AD_ERROR("invalid adapter\n");
@@ -394,15 +421,16 @@ static void handle_ssr_end(struct hfi_adapter_t *adapter)
 	ret = hfi_core_close_session(adapter->session);
 	if (ret) {
 		HFI_AD_ERROR("hfi_core_close_session failed, ret: %d\n", ret);
-		return;
+		goto clear_ssr;
 	}
-	struct hfi_core_open_params open_params = {
+
+	open_params = (struct hfi_core_open_params){
 		HFI_CORE_CLIENT_ID_0, adapter->cb_ops, HFI_CORE_HOST};
 
 	adapter->session = hfi_core_open_session(&open_params);
 	if (!adapter->session) {
 		HFI_AD_ERROR("failed to open hfi core session\n");
-		return;
+		goto clear_ssr;
 	}
 	atomic_set(&adapter->ssr_in_progress, 0);
 	HFI_AD_DEBUG("handling SSR end completed\n");
@@ -411,6 +439,15 @@ static void handle_ssr_end(struct hfi_adapter_t *adapter)
 		client->process_event(client, HFI_ADAPTER_EVENT_SSR_END,
 			adapter->blocking);
 	}
+	return;
+
+clear_ssr:
+	/*
+	 * Recovery failed, but callback_function_hfi() drops every DCP response
+	 * while this is set - leaving it would stop the adapter draining RX for
+	 * the rest of the boot. Clear it so the next timeout can retry.
+	 */
+	atomic_set(&adapter->ssr_in_progress, 0);
 }
 
 static void _process_cb_ssr_work(struct kthread_work *work)
@@ -432,6 +469,104 @@ static void _process_cb_ssr_work(struct kthread_work *work)
 	default:
 		break;
 	}
+}
+
+static bool _hfi_adapter_recovery_suppressed(struct hfi_adapter_t *host)
+{
+	return atomic_read(&host->ssr_in_progress) ||
+		atomic_read(&host->shutdown_in_progress) ||
+		atomic_read(&host->adsp_down);
+}
+
+/*
+ * hfi_core asserts the DCP stop bit on lpass BEFORE_SHUTDOWN, so the DCP is
+ * silent by design until the ADSP is back. Escalating that silence would race
+ * a software SSR against the ADSP restart for the same stop handshake.
+ */
+static int _hfi_adapter_adsp_ssr_cb(struct notifier_block *nb,
+		unsigned long action, void *data)
+{
+	struct hfi_adapter_t *host =
+		container_of(nb, struct hfi_adapter_t, adsp_ssr_nb);
+
+	switch (action) {
+	case QCOM_SSR_BEFORE_SHUTDOWN:
+		atomic_set(&host->adsp_down, 1);
+		HFI_AD_INFO("ADSP going down, DCP recovery suspended\n");
+		break;
+	case QCOM_SSR_AFTER_POWERUP:
+		/* timeouts seen while the ADSP was down say nothing about the DCP */
+		atomic_set(&host->consecutive_rsp_timeouts, 0);
+		atomic_set(&host->consecutive_event_timeouts, 0);
+		atomic_set(&host->adsp_down, 0);
+		HFI_AD_INFO("ADSP back up, DCP recovery resumed\n");
+		break;
+	default:
+		break;
+	}
+
+	return NOTIFY_DONE;
+}
+
+/*
+ * Requesting the restart inline from hfi_adapter_set_cmd_buf_blocking() lets the
+ * SSR worker start tearing down the HFI queues while the commit thread is still
+ * in flight; the two then wait on each other and the apps watchdog bites. The
+ * commit thread therefore only schedules this and unwinds.
+ */
+static void _hfi_adapter_recovery_work(struct work_struct *work)
+{
+	struct hfi_adapter_t *host =
+		container_of(work, struct hfi_adapter_t, recovery_work);
+	int rc;
+
+	if (_hfi_adapter_recovery_suppressed(host))
+		return;
+
+	rc = hfi_core_trigger_ssr(host->session, "no HFI response; DCP wedged");
+	if (rc && rc != -EALREADY) {
+		HFI_AD_ERROR("failed to trigger DCP recovery, rc=%d\n", rc);
+	} else {
+		atomic_set(&host->consecutive_rsp_timeouts, 0);
+		atomic_set(&host->consecutive_event_timeouts, 0);
+	}
+}
+
+void hfi_adapter_note_event_result(struct hfi_client_t *ctx, bool timed_out)
+{
+	struct hfi_adapter_t *host;
+	u32 timeouts;
+
+	if (!ctx || !ctx->host)
+		return;
+	host = ctx->host;
+
+	if (!timed_out) {
+		atomic_set(&host->consecutive_event_timeouts, 0);
+		return;
+	}
+
+	if (_hfi_adapter_recovery_suppressed(host))
+		return;
+
+	timeouts = atomic_inc_return(&host->consecutive_event_timeouts);
+	if (timeouts < EVENT_TIMEOUT_ESCALATE_COUNT)
+		return;
+
+	if (host->recovery_attempted &&
+			time_before(jiffies, host->last_recovery_jiffies +
+				msecs_to_jiffies(RECOVERY_MIN_INTERVAL_MS))) {
+		/* restart the tally so the next window counts fresh evidence */
+		atomic_set(&host->consecutive_event_timeouts, 0);
+		return;
+	}
+
+	host->last_recovery_jiffies = jiffies;
+	host->recovery_attempted = true;
+
+	HFI_AD_ERROR("no frame events from DCP (%u consecutive), signalling HFI timeout\n",
+		timeouts);
+	schedule_work(&host->recovery_work);
 }
 
 int32_t callback_function_hfi(struct hfi_core_session *hfi_session,
@@ -618,6 +753,22 @@ struct hfi_adapter_t *hfi_adapter_init(int instance)
 
 	atomic_set(&hfi_host->ssr_in_progress, 0);
 	atomic_set(&hfi_host->shutdown_in_progress, 0);
+	atomic_set(&hfi_host->consecutive_rsp_timeouts, 0);
+	atomic_set(&hfi_host->consecutive_event_timeouts, 0);
+	hfi_host->recovery_attempted = false;
+	INIT_WORK(&hfi_host->recovery_work, _hfi_adapter_recovery_work);
+
+	atomic_set(&hfi_host->adsp_down, 0);
+	hfi_host->adsp_ssr_nb.notifier_call = _hfi_adapter_adsp_ssr_cb;
+	/* run ahead of hfi_core's lpass notifier, which silences the DCP */
+	hfi_host->adsp_ssr_nb.priority = 1;
+	hfi_host->adsp_ssr_handle = qcom_register_ssr_notifier("lpass",
+			&hfi_host->adsp_ssr_nb);
+	if (IS_ERR_OR_NULL(hfi_host->adsp_ssr_handle)) {
+		HFI_AD_WARN("lpass ssr notifier unavailable, ret: %ld\n",
+			PTR_ERR(hfi_host->adsp_ssr_handle));
+		hfi_host->adsp_ssr_handle = NULL;
+	}
 
 	/* Initialize buffers */
 	pool = kmalloc(sizeof(struct hfi_buffer_pool), GFP_KERNEL);
@@ -1330,6 +1481,43 @@ exit:
 	return rc;
 }
 
+/*
+ * Called when a blocking command gets no response. The DCP may be wedged but
+ * still executing, in which case it answers the smp2p ping and raises no fatal
+ * IRQ - so the ping result cannot be used to decide whether to recover, only to
+ * describe what happened. Loss of forward progress is the actual signal.
+ */
+static void _hfi_adapter_handle_rsp_timeout(struct hfi_adapter_t *host)
+{
+	int ping_rc;
+	u32 timeouts;
+
+	if (_hfi_adapter_recovery_suppressed(host))
+		return;
+
+	timeouts = atomic_inc_return(&host->consecutive_rsp_timeouts);
+
+	ping_rc = hfi_core_notify_rsp_timeout(host->session);
+	HFI_AD_ERROR("no response from DCP (%u consecutive), ping rc=%d\n",
+		timeouts, ping_rc);
+
+	if (timeouts < RSP_TIMEOUT_ESCALATE_COUNT)
+		return;
+
+	if (host->recovery_attempted &&
+			time_before(jiffies, host->last_recovery_jiffies +
+				msecs_to_jiffies(RECOVERY_MIN_INTERVAL_MS))) {
+		HFI_AD_ERROR("DCP still wedged, recovery rate-limited\n");
+		return;
+	}
+
+	host->last_recovery_jiffies = jiffies;
+	host->recovery_attempted = true;
+
+	HFI_AD_ERROR("DCP wedged, scheduling recovery\n");
+	schedule_work(&host->recovery_work);
+}
+
 int hfi_adapter_set_cmd_buf_blocking(struct hfi_client_t *ctx, struct hfi_cmdbuf_t *cmd_buf)
 {
 	struct hfi_adapter_t *host;
@@ -1383,7 +1571,7 @@ int hfi_adapter_set_cmd_buf_blocking(struct hfi_client_t *ctx, struct hfi_cmdbuf
 			__builtin_return_address(0), host_flags);
 		if (rc) {
 			HFI_AD_ERROR("failed to send tx buffer. error code = %d\n", rc);
-			return rc;
+			goto exit;
 		} else {
 			mutex_lock(&host->hfi_adapter_cmd_buf_list_lock);
 			cmd_buf->is_released = true;
@@ -1400,7 +1588,7 @@ int hfi_adapter_set_cmd_buf_blocking(struct hfi_client_t *ctx, struct hfi_cmdbuf
 		usleep_range(HFI_APADTER_STEP_US, HFI_APADTER_STEP_US + 10);
 		if (wait_count++ > MAX_TRY_COUNT) {
 			HFI_AD_ERROR("set_cmd_buf_blocking wait timed-out\n");
-			rc = hfi_core_notify_rsp_timeout(host->session);
+			_hfi_adapter_handle_rsp_timeout(host);
 			atomic_set(&cmd_buf->waiting_for_rsp, 0);
 			rc = -ETIMEDOUT;
 			break;
@@ -1410,10 +1598,12 @@ int hfi_adapter_set_cmd_buf_blocking(struct hfi_client_t *ctx, struct hfi_cmdbuf
 	} while (!response_ack);
 	atomic_set(&cmd_buf->waiting_for_rsp, 0);
 
-	if (!response_ack)
+	if (!response_ack) {
 		HFI_AD_ERROR("timed out waiting for response_ack for tx!\n");
-	else
+	} else {
+		atomic_set(&host->consecutive_rsp_timeouts, 0);
 		HFI_AD_DEBUG("[info] buffer response received after %d ms\n", wait_count);
+	}
 
 exit:
 	mutex_lock(&host->hfi_adapter_cmd_buf_list_lock);
@@ -1682,6 +1872,14 @@ static void hfi_adapter_flush_workers(struct hfi_adapter_t *host)
 
 	/* Set shutdown flag to prevent new work from being queued */
 	atomic_set(&host->shutdown_in_progress, 1);
+
+	if (host->adsp_ssr_handle) {
+		qcom_unregister_ssr_notifier(host->adsp_ssr_handle,
+			&host->adsp_ssr_nb);
+		host->adsp_ssr_handle = NULL;
+	}
+
+	cancel_work_sync(&host->recovery_work);
 
 	/* Flush all pending work in the event worker */
 	HFI_AD_DEBUG("flushing cb_event_worker\n");

@@ -1123,6 +1123,29 @@ void hdd_ipv4_notifier_work_queue(struct work_struct *work)
 	osif_vdev_sync_op_stop(vdev_sync);
 }
 
+#ifdef LE_PLATFORM
+static void
+hdd_dhcp_v4_done_ind(mac_handle_t mac_handle,
+		     struct hdd_adapter *adapter)
+{
+	hdd_debug("invoking sme_dhcp_stop_ind");
+	/* send dhcp prot stop ind when ip address is obtained */
+	sme_dhcp_done_ind(mac_handle, adapter->vdev_id);
+	if (hdd_cm_is_vdev_associated(adapter)) {
+		hdd_debug("associated, sending stop ind");
+		hdd_stop_dhcp_ind(adapter);
+	}
+}
+#else
+static void
+hdd_dhcp_v4_done_ind(mac_handle_t mac_handle,
+		     struct hdd_adapter *adapter)
+{
+	hdd_debug("invoking sme_dhcp_done_ind");
+	sme_dhcp_done_ind(mac_handle, adapter->vdev_id);
+}
+#endif
+
 /**
  * __wlan_hdd_ipv4_changed() - IPv4 notifier callback function
  * @net_dev: the net_device whose IP address changed
@@ -1153,8 +1176,7 @@ static void __wlan_hdd_ipv4_changed(struct net_device *net_dev)
 
 	if (adapter->device_mode == QDF_STA_MODE ||
 	    adapter->device_mode == QDF_P2P_CLIENT_MODE) {
-		hdd_debug("invoking sme_dhcp_done_ind");
-		sme_dhcp_done_ind(hdd_ctx->mac_handle, adapter->vdev_id);
+		hdd_dhcp_v4_done_ind(hdd_ctx->mac_handle, adapter);
 
 		if (!ucfg_pmo_is_arp_offload_enabled(hdd_ctx->psoc)) {
 			hdd_debug("Offload not enabled");
@@ -1170,6 +1192,34 @@ exit:
 	hdd_exit();
 }
 
+static const char *hdd_netdev_event_to_str(unsigned long data)
+{
+	switch (data) {
+	case NETDEV_UP:
+		return "NETDEV_UP";
+	case NETDEV_DOWN:
+		return "NETDEV_DOWN";
+	case NETDEV_REBOOT:
+		return "NETDEV_REBOOT";
+	case NETDEV_CHANGE:
+		return "NETDEV_CHANGE";
+	case NETDEV_REGISTER:
+		return "NETDEV_REGISTER";
+	case NETDEV_UNREGISTER:
+		return "NETDEV_UNREGISTER";
+	case NETDEV_CHANGEMTU:
+		return "NETDEV_CHANGEMTU";
+	case NETDEV_CHANGEADDR:
+		return "NETDEV_CHANGEADDR";
+	case NETDEV_GOING_DOWN:
+		return "NETDEV_GOING_DOWN";
+	case NETDEV_CHANGENAME:
+		return "NETDEV_CHANGENAME";
+	default:
+		return "OTHER";
+	}
+}
+
 int wlan_hdd_ipv4_changed(struct notifier_block *nb,
 			  unsigned long data, void *context)
 {
@@ -1177,10 +1227,15 @@ int wlan_hdd_ipv4_changed(struct notifier_block *nb,
 	struct net_device *net_dev = ifa->ifa_dev->dev;
 	struct osif_vdev_sync *vdev_sync;
 
+	hdd_debug("%s: ipv4 changed event %s(%lu) addr %pI4",
+		  net_dev->name, hdd_netdev_event_to_str(data),
+		  data, &ifa->ifa_local);
+
 	if (osif_vdev_sync_op_start(net_dev, &vdev_sync))
 		return NOTIFY_DONE;
 
-	__wlan_hdd_ipv4_changed(net_dev);
+	if (data != NETDEV_DOWN)
+		__wlan_hdd_ipv4_changed(net_dev);
 
 	osif_vdev_sync_op_stop(vdev_sync);
 
@@ -2470,6 +2525,7 @@ static int __wlan_hdd_cfg80211_resume_wlan(struct wiphy *wiphy)
 		   TRACE_CODE_HDD_CFG80211_RESUME_WLAN,
 		   NO_SESSION, hdd_ctx->is_wiphy_suspended);
 
+	hdd_ctx->runtime_resume_start_time_stamp = qdf_get_log_timestamp_usecs();
 	hdd_ctx->is_wiphy_suspended = false;
 
 	hdd_ctx->suspend_resume_stats.resumes++;
@@ -2498,6 +2554,15 @@ static int _wlan_hdd_cfg80211_resume_wlan(struct wiphy *wiphy)
 	/* If Wifi is off, return success for system resume */
 	if (hdd_ctx->driver_status != DRIVER_MODULES_ENABLED) {
 		hdd_debug("Driver Modules not Enabled ");
+		return 0;
+	}
+
+	/**
+	 * Return success if recovery is in progress, otherwise, linux kernel
+	 * will shutdown all interfaces in wiphy_resume.
+	 */
+	if (cds_is_driver_recovering()) {
+		hdd_debug("Recovery in progress");
 		return 0;
 	}
 
@@ -2902,7 +2967,7 @@ int wlan_hdd_cfg80211_suspend_wlan(struct wiphy *wiphy,
  *
  * Return: None
  */
-static void hdd_stop_dhcp_ind(struct hdd_adapter *adapter)
+void hdd_stop_dhcp_ind(struct hdd_adapter *adapter)
 {
 	struct hdd_context *hdd_ctx = WLAN_HDD_GET_CTX(adapter);
 
@@ -2914,6 +2979,32 @@ static void hdd_stop_dhcp_ind(struct hdd_adapter *adapter)
 	qdf_runtime_pm_allow_suspend(&hdd_ctx->runtime_context.connect);
 }
 
+#ifdef LE_PLATFORM
+/**
+ * hdd_dhcp_start_rejected() - Undo DHCP protection if start is rejected
+ * @hdd_ctx: HDD context
+ * @status: status of DHCP start indication
+ *
+ * Return: None
+ */
+static void hdd_dhcp_start_rejected(struct hdd_context *hdd_ctx,
+				    QDF_STATUS status)
+{
+	if (QDF_IS_STATUS_SUCCESS(status))
+		return;
+
+	hdd_debug("DHCP start not indicated, status %d, allow suspend",
+		  status);
+	hdd_allow_suspend(WIFI_POWER_EVENT_WAKELOCK_DHCP);
+	qdf_runtime_pm_allow_suspend(&hdd_ctx->runtime_context.connect);
+}
+#else
+static inline void hdd_dhcp_start_rejected(struct hdd_context *hdd_ctx,
+					   QDF_STATUS status)
+{
+}
+#endif
+
 /**
  * hdd_start_dhcp_ind() - API to start DHCP sequence
  * @adapter: Adapter on which DHCP needs to be stopped
@@ -2923,17 +3014,19 @@ static void hdd_stop_dhcp_ind(struct hdd_adapter *adapter)
  *
  * Return: None
  */
-static void hdd_start_dhcp_ind(struct hdd_adapter *adapter)
+void hdd_start_dhcp_ind(struct hdd_adapter *adapter)
 {
 	struct hdd_context *hdd_ctx = WLAN_HDD_GET_CTX(adapter);
+	QDF_STATUS status;
 
 	hdd_debug("DHCP start indicated through power save");
 	qdf_runtime_pm_prevent_suspend(&hdd_ctx->runtime_context.connect);
 	hdd_prevent_suspend_timeout(HDD_WAKELOCK_TIMEOUT_CONNECT,
 				    WIFI_POWER_EVENT_WAKELOCK_DHCP);
-	sme_dhcp_start_ind(hdd_ctx->mac_handle, adapter->device_mode,
-			   adapter->mac_addr.bytes,
-			   adapter->vdev_id);
+	status = sme_dhcp_start_ind(hdd_ctx->mac_handle, adapter->device_mode,
+				    adapter->mac_addr.bytes,
+				    adapter->vdev_id);
+	hdd_dhcp_start_rejected(hdd_ctx, status);
 }
 
 /**

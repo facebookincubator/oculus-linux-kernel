@@ -1348,6 +1348,11 @@ enum mlme_cfg_frame_type {
  * connection, bypass strict power levels
  * @rsno_cfg_for_initial_connection: RSNO configuration for initial
  * connection
+ * @sap_perf_tuning_enable: Enable/Disable SAP performance tuning.
+ * @sap_perf_data_threshold: data_threshold in Kbps corresponds to the total
+ * TX/RX bytes.
+ * @sap_traffic_monitoring_time_s: Duration of traffic monitoring
+ * in unit of sec
  */
 struct wlan_mlme_generic {
 	uint32_t band_capability;
@@ -1401,6 +1406,9 @@ struct wlan_mlme_generic {
 #endif
 	bool safe_mode_enable;
 	bool rsno_cfg_for_initial_connection;
+	bool sap_perf_tuning_enable;
+	uint32_t sap_perf_data_threshold;
+	uint32_t sap_traffic_monitoring_time_s;
 };
 
 /*
@@ -1617,6 +1625,9 @@ enum station_keepalive_method {
  * @usr_disabled_roaming:           User config for roaming disable
  * @usr_scan_probe_unicast_ra:      User config unicast probe req in scan
  * @single_link_mlo_conn:           Single link mlo connection is configured
+ * @enable_high_band_roaming:       Enable/disable high band roaming
+ * @high_band_roaming_threshold_time_ms: High band roaming threshold time in ms
+ * @high_band_roaming_data_threshold: High band roaming data threshold in KBps
  */
 struct wlan_mlme_sta_cfg {
 	uint32_t sta_keep_alive_period;
@@ -1646,6 +1657,9 @@ struct wlan_mlme_sta_cfg {
 #ifdef WLAN_FEATURE_11BE_MLO
 	bool single_link_mlo_conn;
 #endif
+	bool enable_high_band_roaming;
+	uint32_t high_band_roaming_threshold_time_ms;
+	uint32_t high_band_roaming_data_threshold;
 };
 
 /**
@@ -1811,6 +1825,11 @@ struct fw_scan_channels {
  * @roam_scan_hi_rssi_delta:        RSSI Delta for scan trigger
  * @roam_scan_hi_rssi_delay:        Minimum delay between 5GHz scans
  * @roam_scan_hi_rssi_ub:           Upper bound after which 5GHz scan
+ * @hbr_periodic_scan_enable: Enable periodic High-Band Roaming scan
+ * @hbr_periodic_rssi_delta: RSSI delta for HBR periodic scan trigger
+ * @hbr_periodic_2g_scan_interval: HBR periodic 2G scan interval in seconds
+ * @hbr_periodic_5g_scan_interval: HBR periodic 5G scan interval in seconds
+ * @hbr_periodic_first_scan_interval:HBR periodic first scan interval in seconds
  * @roam_prefer_5ghz:               Prefer roaming to 5GHz Bss
  * @roam_intra_band:                Prefer roaming within Band
  * @enable_adaptive_11r             Flag to check if adaptive 11r ini is enabled
@@ -1938,6 +1957,11 @@ struct wlan_mlme_lfr_cfg {
 	uint32_t roam_scan_hi_rssi_delta;
 	uint32_t roam_scan_hi_rssi_delay;
 	uint32_t roam_scan_hi_rssi_ub;
+	bool hbr_periodic_scan_enable;
+	uint32_t hbr_periodic_rssi_delta;
+	uint32_t hbr_periodic_2g_scan_interval;
+	uint32_t hbr_periodic_5g_scan_interval;
+	uint32_t hbr_periodic_first_scan_interval;
 	bool roam_prefer_5ghz;
 	bool roam_intra_band;
 #ifdef WLAN_ADAPTIVE_11R

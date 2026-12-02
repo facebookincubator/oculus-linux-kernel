@@ -9842,3 +9842,12 @@ QDF_STATUS wma_send_ani_level_request(tp_wma_handle wma_handle,
 }
 #endif
 
+bool
+wma_get_traffic_monitoring_enabled(struct wmi_unified *wmi_handle)
+{
+	if (!wmi_handle)
+		return false;
+
+	return wmi_service_enabled(wmi_handle,
+				   wmi_service_vdev_traffic_monitoring);
+}

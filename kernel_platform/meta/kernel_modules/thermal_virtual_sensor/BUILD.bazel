@@ -1,0 +1,9 @@
+load(":define_modules.bzl", "define_thermal_virtual_sensor")
+
+package(
+    default_visibility = [
+        "//visibility:public",
+    ],
+)
+
+define_thermal_virtual_sensor()

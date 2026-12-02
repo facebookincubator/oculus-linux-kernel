@@ -24,7 +24,7 @@
 #define TIME_SYNC_TIMEOUT_MS 200
 #define TIME_SYNC_RETRY_IN_BUSY 1000
 #define HANG_EVENT_COMPLETION_TIMEOUT 2000
-#define SMC_POWER_TRANSITION_TIMEOUT 5000
+#define SMC_POWER_TRANSITION_TIMEOUT 10000
 
 static struct cnss_sdio_wlan_driver *cnss_driver_ops;
 struct completion hang_event_complete;
@@ -196,16 +196,20 @@ int cnss_sdio_call_driver_probe(struct cnss_sdio_data *sdio_priv)
 			goto out;
 		}
 		clear_bit(CNSS_DRIVER_IDLE_RESTART, &plat_priv->driver_state);
-	} else if (test_bit(CNSS_DRIVER_REINIT,
-				&plat_priv->driver_state)) {
+	} else if (test_bit(CNSS_DRIVER_REINIT, &plat_priv->driver_state) &&
+		   test_bit(CNSS_DRIVER_PROBED, &plat_priv->driver_state)) {
 		ret = sdio_priv->ops->reinit(
 					sdio_priv->al_client_handle->func, sdio_priv->device_id);
+
+		clear_bit(CNSS_DRIVER_FW_SSR_IN_PROGRESS, &plat_priv->driver_state);
+		clear_bit(CNSS_DRIVER_SMC_SSR_IN_PROGRESS, &plat_priv->driver_state);
+
 		if (ret) {
-			cnss_pr_err("Failed to reinit host driver, err = %d\n",
+			cnss_pr_err("Failed to reinit host driver, err = %d, Reset SMC\n",
 					ret);
+			smc_recovery_api_for_client();
 			goto out;
 		}
-		set_bit(CNSS_DRIVER_PROBED, &plat_priv->driver_state);
 		clear_bit(CNSS_DRIVER_RECOVERING, &plat_priv->driver_state);
 		clear_bit(CNSS_DRIVER_REINIT, &plat_priv->driver_state);
 	}
@@ -249,7 +253,6 @@ int cnss_sdio_call_driver_remove(struct cnss_sdio_data *sdio_priv)
 	} else if (test_bit(CNSS_DRIVER_SHUTDOWN, &plat_priv->driver_state)
 			&& test_bit(CNSS_DRIVER_PROBED, &plat_priv->driver_state)) {
 		/* Clearing pending SDIO transaction */
-		clear_bit(CNSS_DRIVER_PROBED, &plat_priv->driver_state);
 		qcn_sdio_purge_rw_buff();
 		sdio_priv->ops->shutdown(
 					sdio_priv->al_client_handle->func);
@@ -319,6 +322,13 @@ int cnss_sdio_dev_shutdown(struct cnss_sdio_data *sdio_priv)
 		return -ENODEV;
 	}
 
+
+	/*  Early check */
+	if (test_bit(CNSS_IN_REBOOT, &plat_priv->driver_state)) {
+		cnss_pr_err("Reboot in progress, ignoring shutdown\n");
+		return 0;
+	}
+
 	ret = cnss_sdio_call_driver_remove(sdio_priv);
 	if (ret) {
 		cnss_pr_err("driver remove failed %d", ret);
@@ -330,8 +340,15 @@ int cnss_sdio_dev_shutdown(struct cnss_sdio_data *sdio_priv)
 	atomic_set(&plat_priv->power_down_retry_cnt, CNSS_SMC_EVENT_RETRY_COUNT);
 	reinit_completion(&plat_priv->power_down_complete);
 
+	/*  CRITICAL FIX: mid-flight race protection */
+	if (test_bit(CNSS_IN_REBOOT, &plat_priv->driver_state)) {
+		cnss_pr_err("Reboot started, skipping wlan_disable\n");
+		return 0;
+	}
+
 	cnss_pr_info("Disabling WIFI\n");
 	ret = cnss_sdio_wlan_disable_subsys();
+	set_bit(CNSS_POWER_OFF, &plat_priv->driver_state);
 
 	ret = wait_for_completion_timeout(
 				&plat_priv->power_down_complete,
@@ -339,6 +356,13 @@ int cnss_sdio_dev_shutdown(struct cnss_sdio_data *sdio_priv)
 
 	if (!ret) {
 		cnss_pr_err("Timed out turning off Meson");
+
+		if (test_bit(CNSS_IN_REBOOT,
+		     &plat_priv->driver_state)) {
+			cnss_pr_err("Timeout ignored due to reboot\n");
+			return 0;
+		}
+
 		BUG();
 	}
 
@@ -355,10 +379,16 @@ int cnss_sdio_dev_powerup(struct cnss_sdio_data *sdio_priv)
 		return -ENODEV;
 	}
 
+	if (test_bit(CNSS_IN_REBOOT, &plat_priv->driver_state)) {
+		cnss_pr_err("Reboot in progress, ignoring powerup \n");
+		return 0;
+	}
+
 	atomic_set(&plat_priv->power_up_retry_cnt, CNSS_SMC_EVENT_RETRY_COUNT);
 	reinit_completion(&plat_priv->power_up_complete);
 
 	cnss_pr_info("Enabling WIFI\n");
+	clear_bit(CNSS_POWER_OFF, &plat_priv->driver_state);
 	ret = cnss_sdio_wlan_enable_subsys();
 
 	ret = wait_for_completion_timeout(
@@ -367,11 +397,21 @@ int cnss_sdio_dev_powerup(struct cnss_sdio_data *sdio_priv)
 
 	if (!ret) {
 		cnss_pr_err("Timed out turning on Meson");
+
+		if (test_bit(CNSS_IN_REBOOT, &plat_priv->driver_state)) {
+			cnss_pr_err("Reboot in progress, ignoring powerup \n");
+			return 0;
+		}
+
 		BUG();
 	}
 
 	cnss_pr_info("CNSS SDIO Card resume");
-	qcn_sdio_card_claim();
+	ret = qcn_sdio_card_claim();
+	if (ret) {
+		cnss_pr_err("Failed to claim SDIO card: %d\n", ret);
+		return ret;
+	}
 
 	return cnss_sdio_call_driver_probe(sdio_priv);
 }

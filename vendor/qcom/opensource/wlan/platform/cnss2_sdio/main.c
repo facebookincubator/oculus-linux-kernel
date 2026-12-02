@@ -6,6 +6,7 @@
 #include <linux/of_device.h>
 #include <linux/devcoredump.h>
 #include <linux/device.h>
+#include <linux/reboot.h>
 #include <linux/version.h>
 #include <linux/compiler_attributes.h>
 #include <linux/thermal.h>
@@ -393,7 +394,7 @@ void cnss2_sdio_start_dump_collection(void)
 	/* This delay is added to make sure before host tries to reset
 	 * SDIOC registers, SDIO client HW is reset by SMC after SSR.
 	 */
-	msleep(500);
+	msleep(50);
 	qcn_sdio_card_claim();
 }
 
@@ -521,6 +522,35 @@ static void cnss_driver_event_work(struct work_struct *work)
 	spin_unlock_irqrestore(&plat_priv->event_lock, flags);
 
 	cnss_pm_relax(plat_priv);
+}
+
+static int cnss_reboot_notifier(struct notifier_block *nb,
+				unsigned long action,
+				void *data)
+{
+	struct cnss_plat_data *plat_priv =
+		container_of(nb, struct cnss_plat_data, reboot_nb);
+	struct cnss_sdio_data *sdio_data = NULL;
+
+	cnss_pr_err("CNSS: reboot notifier fired, action=%lu\n", action);
+
+	/* Ensure only one path executes (sysfs or notifier) */
+	if (test_and_set_bit(CNSS_IN_REBOOT, &plat_priv->driver_state)) {
+		cnss_pr_err("CNSS: shutdown already in progress, skipping notifier\n");
+		return NOTIFY_OK;
+	}
+
+	if (plat_priv->bus_priv) {
+		sdio_data = plat_priv->bus_priv;
+		qcn_sdio_card_release();
+		cnss2_sdio_update_status(sdio_data);
+	}
+
+	complete_all(&plat_priv->power_up_complete);
+	cnss_sdio_wlan_disable_subsys();
+	cnss_pr_err("CNSS: reboot notifier completed\n");
+
+	return NOTIFY_OK;
 }
 
 static int cnss_event_work_init(struct cnss_plat_data *plat_priv)
@@ -742,7 +772,10 @@ static int cnss_smc_notifier_nb(struct notifier_block *nb,
 		break;
 
 	case POWER_UP_FAIL:
-		if (test_bit(CNSS_SSR_DUMP_IN_PROGRESS, &plat_data->driver_state) ||
+		if (test_bit(CNSS_DRIVER_SMC_SSR_IN_PROGRESS, &plat_data->driver_state)) {
+			complete(&plat_data->power_up_complete);
+			cnss_pr_info("SMC SSR is in progress, ignore power up fail\n");
+		} else if (test_bit(CNSS_SSR_DUMP_IN_PROGRESS, &plat_data->driver_state) ||
 			test_bit(CNSS_IN_REBOOT, &plat_data->driver_state)) {
 			complete(&plat_data->power_up_complete);
 			cnss_pr_info("SSR/Reboot is in progress, ignore power up fail\n");
@@ -750,22 +783,29 @@ static int cnss_smc_notifier_nb(struct notifier_block *nb,
 			atomic_dec(&plat_data->power_up_retry_cnt);
 			cnss_sdio_wlan_enable_subsys();
 		} else {
-			cnss_pr_err("Timed out turning on Meson\n");
-			BUG();
+			cnss_pr_err("Timed out turning on Meson, reset SMC\n");
+			complete(&plat_data->power_up_complete);
+			smc_recovery_api_for_client();
 		}
 		break;
 
 	case SSR_DUMP_BEGIN:
+		cnss_pm_stay_awake(plat_data);
 		complete(&plat_data->fw_assert_complete);
 		if (test_bit(CNSS_IN_REBOOT, &plat_data->driver_state)) {
 			cnss_pr_err("Reboot in progress, ignore SSR 0x%x",
 				    plat_data->driver_state);
 			return ret;
 		}
+		if (!test_bit(CNSS_DRIVER_FW_SSR_IN_PROGRESS, &plat_data->driver_state) &&
+		   !test_bit(CNSS_DRIVER_SMC_SSR_IN_PROGRESS, &plat_data->driver_state)) {
+			cnss2_sdio_update_status(sdio_data);
+			cnss_driver_event_post(plat_data,
+					CNSS_DRIVER_EVENT_FW_DOWN,
+					0, NULL);
+		}
 		set_bit(CNSS_SSR_DUMP_IN_PROGRESS, &plat_data->driver_state);
-		cnss_driver_event_post(plat_data,
-				       CNSS_DRIVER_EVENT_FW_DOWN,
-				       0, NULL);
+		set_bit(CNSS_DRIVER_FW_SSR_IN_PROGRESS, &plat_data->driver_state);
 		cnss2_sdio_start_dump_collection();
 		break;
 
@@ -780,6 +820,7 @@ static int cnss_smc_notifier_nb(struct notifier_block *nb,
 		}
 		clear_bit(CNSS_SSR_DUMP_IN_PROGRESS, &plat_data->driver_state);
 		cnss2_sdio_wlan_shutdown();
+		cnss_pm_relax(plat_data);
 		break;
 
 	case POWER_DOWN_SUCCESS:
@@ -795,7 +836,11 @@ static int cnss_smc_notifier_nb(struct notifier_block *nb,
 		break;
 
 	case POWER_DOWN_FAIL:
-		if (test_bit(CNSS_SSR_DUMP_IN_PROGRESS, &plat_data->driver_state) ||
+		if (test_bit(CNSS_DRIVER_SMC_SSR_IN_PROGRESS, &plat_data->driver_state)) {
+			complete(&plat_data->power_down_complete);
+			clear_bit(CNSS_DEVICE_RESET, &plat_data->driver_state);
+			cnss_pr_info("SMC SSR is in progress, ignore power down fail\n");
+		} else if (test_bit(CNSS_SSR_DUMP_IN_PROGRESS, &plat_data->driver_state) ||
 			test_bit(CNSS_IN_REBOOT, &plat_data->driver_state)) {
 			complete(&plat_data->power_down_complete);
 			cnss_pr_info("SSR/Reboot is in progress, ignore power down fail\n");
@@ -803,8 +848,9 @@ static int cnss_smc_notifier_nb(struct notifier_block *nb,
 			atomic_dec(&plat_data->power_down_retry_cnt);
 			cnss_sdio_wlan_disable_subsys();
 		} else {
-			cnss_pr_err("Timed out turning off Meson\n");
-			BUG();
+			cnss_pr_err("Timed out turning off Meson, reset SMC\n");
+			complete(&plat_data->power_down_complete);
+			smc_recovery_api_for_client();
 		}
 		break;
 
@@ -831,7 +877,7 @@ static int cnss_smc_them_notifier_nb(struct notifier_block *nb,
 				     unsigned long code,
 				     void *data)
 {
-	struct cnss_plat_data *plat_data;
+	struct cnss_plat_data *plat_data = NULL;
 	struct cnss_sdio_data *sdio_data;
 	int ret = 0;
 	enum smc_shutdown_reason reason = 0;
@@ -846,6 +892,8 @@ static int cnss_smc_them_notifier_nb(struct notifier_block *nb,
 			return 0;
 		}
 	}
+
+	/** Do not add any blocking call in SMC notification */
 	switch (code) {
 	case QCOM_SMC_BEFORE_POWERUP:
 		if (smc_them_ready) {
@@ -875,15 +923,28 @@ static int cnss_smc_them_notifier_nb(struct notifier_block *nb,
 		break;
 
 	case QCOM_SMC_BEFORE_SHUTDOWN:
+		if (!plat_data) {
+			cnss_pr_err("plat_data is NULL, ignore SMC shutdown\n");
+			return 0;
+		}
+		if (test_bit(CNSS_POWER_OFF, &plat_data->driver_state)) {
+			cnss_pr_info("Ignore SMC shutdown, driver state 0x%x",
+				      plat_data->driver_state);
+			return 0;
+		}
 		if (reason == SMC_SHUTDOWN_CRASH) {
 			sdio_data = plat_data->bus_priv;
-			set_bit(CNSS_DRIVER_SHUTDOWN, &plat_data->driver_state);
-			cnss2_sdio_update_status(sdio_data);
-			ret = cnss_sdio_call_driver_remove(sdio_data);
-			if (ret) {
-				cnss_pr_err("driver remove failed %d", ret);
-				return ret;
+			if (!test_bit(CNSS_DRIVER_FW_SSR_IN_PROGRESS, &plat_data->driver_state) &&
+				!test_bit(CNSS_DRIVER_SMC_SSR_IN_PROGRESS, &plat_data->driver_state)) {
+				cnss2_sdio_update_status(sdio_data);
+				cnss_driver_event_post(plat_data,
+					CNSS_DRIVER_EVENT_FW_DOWN,
+					0, NULL);
 			}
+			set_bit(CNSS_DRIVER_SHUTDOWN, &plat_data->driver_state);
+			set_bit(CNSS_DRIVER_SMC_SSR_IN_PROGRESS, &plat_data->driver_state);
+			clear_bit(CNSS_SSR_DUMP_IN_PROGRESS, &plat_data->driver_state);
+			clear_bit(CNSS_DEVICE_RESET, &plat_data->driver_state);
 			qcn_sdio_card_release();
 			qcn_sw_mode_reset();
 		} else if (reason == SMC_SHUTDOWN_GRACEFUL) {
@@ -1849,11 +1910,11 @@ int cnss2_sdio_force_fw_assert(struct device *dev)
 					  msecs_to_jiffies(15000));
 
 	if (!ret) {
-		cnss_pr_err("timeout waiting for fw assert\n");
-		cnss_schedule_recovery(dev, CNSS_REASON_TIMEOUT);
+		cnss_pr_err("timeout waiting for smc induce bug, reset SMC\n");
+		smc_recovery_api_for_client();
 	}
 
-	return ret;
+	return 0;
 }
 EXPORT_SYMBOL(cnss2_sdio_force_fw_assert);
 
@@ -1916,7 +1977,10 @@ static ssize_t shutdown_store(struct device *dev,
 
 	cnss_pr_info("Received shutdown notification\n");
 	if (plat_priv) {
-		set_bit(CNSS_IN_REBOOT, &plat_priv->driver_state);
+		if (test_and_set_bit(CNSS_IN_REBOOT, &plat_priv->driver_state)) {
+			cnss_pr_info("Reboot already in progress, skip shutdown store\n");
+			return count;
+		}
 		if (plat_priv->bus_priv)
 			sdio_data = plat_priv->bus_priv;
 		qcn_sdio_card_release();
@@ -2266,6 +2330,7 @@ static int cnss_probe(struct platform_device *plat_dev)
 	init_completion(&plat_priv->power_down_complete);
 	init_completion(&plat_priv->fw_assert_complete);
 	mutex_init(&plat_priv->tcdev_lock);
+	mutex_init(&plat_priv->ts_lock);
 	INIT_LIST_HEAD(&plat_priv->cnss_tcdev_list);
 	cnss_pr_info("Probing platform driver from dt type: %d\n",
 		     plat_priv->dt_type);
@@ -2337,6 +2402,13 @@ static int cnss_probe(struct platform_device *plat_dev)
 		cnss_pr_err("Failed to init platform device wakeup source, err = %d\n",
 			    ret);
 
+	plat_priv->reboot_nb.notifier_call = cnss_reboot_notifier;
+	plat_priv->reboot_nb.priority = INT_MAX;
+	ret = register_reboot_notifier(&plat_priv->reboot_nb);
+	if (ret)
+		cnss_pr_err("Failed to register reboot notifier, err = %d\n",
+			    ret);
+
 	cnss_pr_info("Platform driver probed successfully.\n");
 
 	return 0;
@@ -2370,6 +2442,7 @@ static void cnss_remove(struct platform_device *plat_dev)
 		return;
 
 	device_init_wakeup(&plat_dev->dev, false);
+	unregister_reboot_notifier(&plat_priv->reboot_nb);
 	cnss_genl_exit();
 	cnss_bus_deinit(plat_priv);
 

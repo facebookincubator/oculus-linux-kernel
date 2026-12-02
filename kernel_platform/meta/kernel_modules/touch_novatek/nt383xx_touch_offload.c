@@ -33,11 +33,6 @@
 #include <glink_interface.h>
 #endif
 
-/* Touch Offload States */
-#define NVT_TOUCH_OFFLOAD_DISABLED	0
-#define NVT_TOUCH_OFFLOAD_ENABLED	1
-#define NVT_TOUCH_OFFLOAD_TRANSITIONING	2
-
 /* GLink command timeouts */
 #define NVT_MCU_ACK_TIMEOUT_MS	1500
 #define NVT_GLINK_RETRY_COUNT	3
@@ -182,8 +177,8 @@ static int nvt_glink_send_and_wait(int msg_type, const char *msg_name)
  * 1. Send GLink TOUCH_ENTER_PREPARE to MCU
  * 2. Wait for MCU acknowledgment
  * 3. Send GLink TOUCH_ENTER to MCU
- * 4. Switch pinctrl to suspend state (eGPIO mux to MCU)
- * 5. Disable touch IRQ on SOC
+ * 4. Disable touch IRQ on SOC
+ * 5. Switch pinctrl to suspend state (eGPIO mux to MCU)
  * 6. Release all touch points
  *
  * Return: 0 on success, negative errno on failure
@@ -267,18 +262,12 @@ static int novatek_ts_touch_entry(struct nvt_ts_data *ts_data)
 #endif
 
 	/*
-	 * Step 2b: Disable the touch IRQ and drain any in-flight touch read
-	 * BEFORE the eGPIO mux switch.  nvt_ts_work_func is a threaded ONESHOT
-	 * handler that reads touch data over the shared I2C bus; disable_irq()
-	 * waits for a running handler to return, so once it completes no SOC
-	 * touch I2C transaction is in flight or can start.  Disabling after the
-	 * mux switch (the previous order) left a window where a touch IRQ
-	 * latched just before the switch could fire and drive I2C on lines the
-	 * MCU now owns -> bus contention on the shared QUP.
+	 * Disable without waiting while holding ts->lock. A running handler
+	 * completes before this lock is acquired; a queued handler waits for the
+	 * lock and exits after observing the disabled IRQ/offload state.
 	 */
 	if (ts_data->irq_enabled) {
-		disable_irq(ts_data->client->irq);
-		ts_data->irq_enabled = false;
+		nvt_irq_disable_locked();
 		did_disable_irq = true;
 		NVT_LOG("Touch IRQ disabled before pinctrl switch\n");
 	}
@@ -294,10 +283,8 @@ static int novatek_ts_touch_entry(struct nvt_ts_data *ts_data)
 			 * Gating on did_disable_irq (not !irq_enabled) avoids an
 			 * enable_irq() refcount imbalance when the IRQ was already
 			 * disabled on entry. */
-			if (did_disable_irq) {
-				enable_irq(ts_data->client->irq);
-				ts_data->irq_enabled = true;
-			}
+			if (did_disable_irq)
+				nvt_irq_enable(true);
 #if defined(CONFIG_TOUCH_OFFLOAD_ENABLE_GLINK)
 			/*
 			 * Both ENTRY_PREP and ENTRY succeeded â MCU believes
@@ -405,12 +392,10 @@ static int novatek_ts_touch_exit(struct nvt_ts_data *ts_data)
 	}
 #endif
 
-	/* Step 4: Enable touch IRQ */
-	if (!ts_data->irq_enabled) {
-		enable_irq(ts_data->client->irq);
-		ts_data->irq_enabled = true;
-		NVT_LOG("Touch IRQ enabled\n");
-	}
+	/* Handback always converges to the SOC ON state. */
+	nvt_irq_enable(true);
+	ts_data->bTouchIsAwake = true;
+	NVT_LOG("Touch IRQ enabled\n");
 
 #ifdef CONFIG_NVT_NFC_TOUCH_SUPPRESS
 	/* Step 4a: Re-enable NFC coex IRQ and read current GPIO state.
@@ -505,12 +490,10 @@ static int novatek_ts_force_exit(struct nvt_ts_data *ts_data)
 	 */
 	usleep_range(1000, 2000);
 
-	/* Enable touch IRQ */
-	if (!ts_data->irq_enabled) {
-		enable_irq(ts_data->client->irq);
-		ts_data->irq_enabled = true;
-		NVT_LOG("FORCE EXIT: Touch IRQ enabled\n");
-	}
+	/* Force handback converges to the SOC ON state. */
+	nvt_irq_enable(true);
+	ts_data->bTouchIsAwake = true;
+	NVT_LOG("FORCE EXIT: Touch IRQ enabled\n");
 
 #ifdef CONFIG_NVT_NFC_TOUCH_SUPPRESS
 	/* Re-enable NFC coex IRQ and poll GPIO state */

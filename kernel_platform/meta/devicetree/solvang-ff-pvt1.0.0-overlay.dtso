@@ -1,0 +1,23 @@
+// SPDX-License-Identifier: GPL-2.0
+/*
+ * Overlay for Solvang PVT 1.0.0 FF. black configs.
+ */
+
+/dts-v1/;
+/plugin/;
+
+#include "solvang-common-overlay.dtsi"
+#include "solvang-ff-thermal.dtsi"
+#include "display/solvang-redacted_a2000-panel-overlay.dtsi"
+
+/ {
+        model = "Meta Solvang PVT 1.0.0 FF";
+        compatible = "qcom,vienna-wdp", "qcom,vienna", "qcom,wdp";
+        qcom,board-id = <0x10024 0x0>;
+        qcom,oem-id = <0x50>;
+};
+
+&android_props {
+	product.hardware.sku = "Solvang PVT 1.0.0 FF";
+	hw.deviceid = "PVT_FF";
+};

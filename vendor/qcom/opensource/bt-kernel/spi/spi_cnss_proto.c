@@ -72,6 +72,7 @@
 #define BTPOWER_CONFIG_MAX_TIMEOUT 600
 #define ZEALIS_POWER_STATUS_MAX_TIMEOUT_MS 200
 #define SMC_POWER_STATUS_MAX_TIMEOUT_MS 500
+#define SMC_RECOVERY_MAX_TIMEOUT_MS 5000
 #define MAX_PROP_SIZE 32
 #define BT_MINOR_DEV_NUM 0
 #define UWB_MINOR_DEV_NUM 1
@@ -85,6 +86,8 @@ int user_id = 0xFFFF;
 
 #define NUM_OF_TRIALS_DURING_OPEN 10
 #define NUM_OF_TRIALS_DURING_TRANS 5
+#define NUM_OF_TRIALS_PM_GET_SYNC 3
+#define PM_GET_SYNC_RETRY_DELAY_MS 500
 static void spi_cnss_notify_data_avail(struct spi_cnss_user *user);
 static void spi_cnss_reinit_xfer(struct spi_transfer* xfer, int size);
 static int spi_cnss_register_xfer(struct spi_cnss_priv *spi_drv, u8 reg, u8 opcode);
@@ -510,13 +513,19 @@ void spi_cnss_kfree(struct spi_cnss_priv *spi_drv, void **ptr)
 static int spi_cnss_nop_cmd(struct spi_cnss_priv *spi_drv)
 {
 	int ret = -1;
+	struct spi_transfer xfer = {
+		.tx_buf = spi_drv->mem_mngr.nop_cmd_buf,
+		.len = NOP_CMD_LEN,
+		.speed_hz = spi_drv->spi_max_freq,
+	};
+
 	SPI_CNSS_DBG(spi_drv, "%s: writing NOP cmd\n",__func__);
 	if (spi_drv->mem_mngr.nop_cmd_buf == NULL) {
 		SPI_CNSS_ERR(spi_drv, "%s:SpiCnssError buffer is null\n",__func__);
 		spi_drv->ipc_log_enable = false;
 		return -ENOMEM;
 	}
-	ret = spi_write(spi_drv->spi, spi_drv->mem_mngr.nop_cmd_buf, NOP_CMD_LEN);
+	ret = spi_sync_transfer(spi_drv->spi, &xfer, 1);
 	if (ret < 0) {
 		SPI_CNSS_ERR(spi_drv, "%s:SpiCnssError spi write failed = %d\n",__func__, ret);
 		spi_drv->ipc_log_enable = false;
@@ -1137,8 +1146,15 @@ loop_back:
 			} else {
 				usr = get_usr(rx_buf[index]);
 			}
-			if (usr < 0 ||  usr >= MAX_DEV || !spi_drv->user[usr].is_active) {
+			if (usr < 0 || usr >= MAX_DEV || !spi_drv->user[usr].is_active) {
 				SPI_CNSS_ERR(spi_drv,"%s: Invalid or inactive user:%d. ignore the message\n", __func__, usr);
+				spi_cnss_prepare_data_log(spi_drv, "rx_invalid_data",
+					(char *)&rx_buf[index], atomic_read(&spi_drv->client.CBUF_LEN), 0, 16);
+				ret = spi_cnss_clear_clen(spi_drv);
+				if (ret < 0)
+					SPI_CNSS_ERR(spi_drv, "%s: spi xfer to clear clen failed\n", __func__);
+				atomic_set(&spi_drv->client.CBUF_LEN, 0);
+				atomic_set(&spi_drv->read_pending, 0);
 				return -EINVAL;
 			}
 			SPI_CNSS_INFO(spi_drv,"%s: data valid, usr = %d\n", __func__, usr);
@@ -1162,10 +1178,18 @@ loop_back:
 			}
 		} else {
 			SPI_CNSS_ERR(spi_drv, "%s:SpiCnssError invalid data\n",__func__);
+			ret = spi_cnss_clear_clen(spi_drv);
+			if (ret < 0)
+				SPI_CNSS_ERR(spi_drv, "%s: spi xfer to clear clen failed\n", __func__);
+			atomic_set(&spi_drv->client.CBUF_LEN, 0);
 			atomic_set(&spi_drv->read_pending, 0);
 		}
 	}else {
 		SPI_CNSS_ERR(spi_drv, "%s:SpiCnssError No active client, bailing\n",__func__);
+		ret = spi_cnss_clear_clen(spi_drv);
+		if (ret < 0)
+			SPI_CNSS_ERR(spi_drv, "%s: spi xfer to clear clen failed\n", __func__);
+		atomic_set(&spi_drv->client.CBUF_LEN, 0);
 		atomic_set(&spi_drv->read_pending, 0);
 	}
 	SPI_CNSS_DBG(spi_drv,"%s: return\n",__func__);
@@ -2169,6 +2193,8 @@ static int spi_cnss_open(struct inode *inode, struct file *filp)
 	// struct cdev *cdev;
 	// struct spi_cnss_chrdev *spi_cnss_cdev;
 	int rc = 0, ret = 0;
+	bool recovery_done = false;
+	unsigned long recovery_ret = 0;
 
 	rc = iminor(inode);
 	if (rc >= MAX_DEV) {
@@ -2249,23 +2275,40 @@ static int spi_cnss_open(struct inode *inode, struct file *filp)
 				}
 				if ((get_smc_state() != 1))
 				{
-					SPI_CNSS_ERR(spi_drv, "%s: Zealis not ready yet, wait for it to be ready\n", __func__);
+					SPI_CNSS_ERR(spi_drv, "%s: SMC not ready yet, wait for it to be ready\n", __func__);
 					// Wait for completion within 500 milliseconds.
 					ret = wait_for_completion_timeout(&spi_smc_evt_powered_up, msecs_to_jiffies(SMC_POWER_STATUS_MAX_TIMEOUT_MS));
-					if (ret == 0)
-					{
-						SPI_CNSS_ERR(spi_drv, "%s: Zealis not ready yet, timeout\n", __func__);
-						reinit_completion(&spi_smc_evt_powered_up);  // Reset for next attempt
+					if(ret == 0) {
+						SPI_CNSS_ERR(spi_drv, "%s: SMC not ready, timeout\n", __func__);
 						ret = -ETIMEDOUT;
 						goto unregister_notify;
 					}
-					else
-					{
-						SPI_CNSS_INFO(spi_drv, "%s: Zealis is ready now\n", __func__);
-					}
+					SPI_CNSS_INFO(spi_drv, "%s: SMC is ready now\n", __func__);
 				}
-				if (!(atomic_read(&ssr_in_progress)) && !zealis_enable(ZEALIS_ENABLE_WAIT_MAX_RETRY)) {
+			enable_zealis:
+				if(atomic_read(&smc_ssr_in_progress) || atomic_read(&ssr_in_progress))
+					SPI_CNSS_ERR(spi_drv,"SSR in progress, skip zealis_enable");
+				else if (!zealis_enable(ZEALIS_ENABLE_WAIT_MAX_RETRY)) {
 					pr_err("%s: zealis_enable failed after %d retries\n", __func__, ZEALIS_ENABLE_WAIT_MAX_RETRY);
+					if(!recovery_done) {
+						recovery_done = true;
+						SPI_CNSS_ERR(spi_drv, "%s: zealis_enable failed, triggering SMC recovery\n", __func__);
+						smc_recovery_api_for_client();
+						SPI_CNSS_DBG(spi_drv, "%s: SMC recovery API returned, waiting for spi_smc_evt_powered_up\n", __func__);
+						reinit_completion(&spi_smc_evt_powered_up);
+						recovery_ret = wait_for_completion_timeout(&spi_smc_evt_powered_up, msecs_to_jiffies(SMC_RECOVERY_MAX_TIMEOUT_MS));
+						if (recovery_ret == 0)
+						{
+							SPI_CNSS_ERR(spi_drv, "%s: SMC recovery timeout\n", __func__);
+							reinit_completion(&spi_smc_evt_powered_up);  // Reset for next attempt
+							ret = -ETIMEDOUT;
+							goto unregister_notify;
+						}else{
+							goto enable_zealis;
+						}
+					}
+					SPI_CNSS_ERR(spi_drv, "%s: SMC recovery already done\n", __func__);
+					reinit_completion(&spi_smc_evt_powered_up);  // Reset for next attempt
 					ret = -ETIMEDOUT;
 					goto unregister_notify;
 				}
@@ -2407,13 +2450,27 @@ static ssize_t spi_cnss_write(struct file *filp, const char __user *buf, size_t 
 		return -EINVAL;
 	}
 #ifdef CONFIG_SLEEP
-		ret = pm_runtime_get_sync(spi_drv->dev);
-		if (ret < 0) {
-			SPI_CNSS_ERR(spi_drv, "%s:SpiCnssError Err pm get sync, with err = %d\n",__func__,ret);
-			pm_runtime_put_noidle(spi_drv->dev);
-			pm_runtime_set_suspended(spi_drv->dev);
-			spi_cnss_kfree(spi_drv, (void **)&data_buf);
-			return ret;
+		{
+			int pm_try;
+			for (pm_try = 1; pm_try <= NUM_OF_TRIALS_PM_GET_SYNC; pm_try++) {
+				ret = pm_runtime_get_sync(spi_drv->dev);
+				if (ret >= 0)
+					break;
+				SPI_CNSS_ERR(spi_drv,
+					"%s:SpiCnssError Err pm get sync, with err = %d, try = %d\n",
+					__func__, ret, pm_try);
+				pm_runtime_put_noidle(spi_drv->dev);
+				pm_runtime_set_suspended(spi_drv->dev);
+				if (pm_try < NUM_OF_TRIALS_PM_GET_SYNC)
+					msleep(PM_GET_SYNC_RETRY_DELAY_MS);
+			}
+			if (ret < 0) {
+				SPI_CNSS_ERR(spi_drv,
+					"%s:SpiCnssError pm get sync failed after %d tries, err = %d\n",
+					__func__, NUM_OF_TRIALS_PM_GET_SYNC, ret);
+				spi_cnss_kfree(spi_drv, (void **)&data_buf);
+				return ret;
+			}
 		}
 #endif
 
@@ -2520,13 +2577,28 @@ static ssize_t spi_cnss_read(struct file *filp, char __user *buf, size_t count, 
 		SPI_CNSS_DBG(spi_drv, "%s: fifo size = %d\n",__func__, kfifo_len(&usr->user_fifo));
 		if (usr->fifo_full == true) {
 #ifdef CONFIG_SLEEP
-			status = pm_runtime_get_sync(spi_drv->dev);
-			if (status < 0) {
-				SPI_CNSS_ERR(spi_drv, "%s:SpiCnssError Err pm get sync, with err = %d\n",__func__,status);
-				pm_runtime_put_noidle(spi_drv->dev);
-				pm_runtime_set_suspended(spi_drv->dev);
-				ret = status;
-				goto free_tmp_pkt;
+			{
+				int pm_try;
+
+				for (pm_try = 1; pm_try <= NUM_OF_TRIALS_PM_GET_SYNC; pm_try++) {
+					status = pm_runtime_get_sync(spi_drv->dev);
+					if (status >= 0)
+						break;
+					SPI_CNSS_ERR(spi_drv,
+						"%s:SpiCnssError Err pm get sync, with err = %d, try = %d\n",
+						__func__, status, pm_try);
+					pm_runtime_put_noidle(spi_drv->dev);
+					pm_runtime_set_suspended(spi_drv->dev);
+					if (pm_try < NUM_OF_TRIALS_PM_GET_SYNC)
+						msleep(PM_GET_SYNC_RETRY_DELAY_MS);
+				}
+				if (status < 0) {
+					SPI_CNSS_ERR(spi_drv,
+						"%s:SpiCnssError pm get sync failed after %d tries, err = %d\n",
+						__func__, NUM_OF_TRIALS_PM_GET_SYNC, status);
+					ret = status;
+					goto free_tmp_pkt;
+				}
 			}
 #endif
 			SPI_CNSS_DBG(spi_drv, "%s: read pending\n",__func__);
@@ -2666,7 +2738,11 @@ static int spi_cnss_release(struct inode *inode, struct file *filp)
 
 	mutex_lock(&spi_drv->state_lock);
 	if (atomic_read(&spi_drv->write_pending) || atomic_read(&spi_drv->read_pending) || atomic_read(&spi_drv->context_read_pending)) {
-		SPI_CNSS_ERR(spi_drv,"%s: spi transfer in progress\n",__func__);
+		SPI_CNSS_ERR(spi_drv,"%s: spi transfer in progress write_pending=%d read_pending=%d context_read_pending=%d\n",
+			__func__,
+			atomic_read(&spi_drv->write_pending),
+			atomic_read(&spi_drv->read_pending),
+			atomic_read(&spi_drv->context_read_pending));
 		usleep_range(500000, 1000000);
 	}
 
@@ -2714,12 +2790,13 @@ static int spi_cnss_release(struct inode *inode, struct file *filp)
 #ifdef CONFIG_AGGRESSIVE_SLEEP
 		del_timer_sync(&spi_drv->client_sleep_timer);
 #endif
-		if (!isFmdEnabled || !(atomic_read(&smc_ssr_in_progress)) || !(atomic_read(&ssr_in_progress))){
-			if(!zealis_disable(ZEALIS_DISABLE_WAIT_MAX_RETRY)){
+                if (isFmdEnabled)
+			SPI_CNSS_DBG(spi_drv,"FMD is Enabled, skip zealis_disable");
+		else if(atomic_read(&smc_ssr_in_progress) || atomic_read(&ssr_in_progress))
+			SPI_CNSS_ERR(spi_drv,"SSR in progress, skip zealis_disable");
+		else if(!zealis_disable(ZEALIS_DISABLE_WAIT_MAX_RETRY)){
 				SPI_CNSS_ERR(spi_drv, "Zealis disable failed after %d retries!! ", ZEALIS_DISABLE_WAIT_MAX_RETRY);
-			}
-		} else
-			SPI_CNSS_DBG(spi_drv,"FMD is Enabled or smc_ssr_in_progress");
+		}
 
 		if((spi_smc_bt_uwb_notif != NULL) && (spi_smc_bt_uwb_event_nb.notifier_call != NULL)) {
 			smc_unregister_for_smc_event(spi_smc_bt_uwb_notif, &spi_smc_bt_uwb_event_nb);
@@ -4127,4 +4204,3 @@ module_init(my_spi_init);
 module_exit(my_spi_exit);
 MODULE_DESCRIPTION("spi cnss driver");
 MODULE_LICENSE("GPL v2");
-

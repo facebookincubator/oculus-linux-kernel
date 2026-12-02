@@ -6,3 +6,13 @@ config SENSORS_TSL2521
 	  If you say yes here you get support for the ams tsl2521 sensor.
 	  This driver can also be built as a module.  If so, the module
 	  will be called tsl2521.
+
+config SENSORS_TSL2521_KUNIT_TEST
+	bool "KUnit tests for the AMS TSL2521 suspend and resume callbacks"
+	depends on SENSORS_TSL2521 && KUNIT
+	default n
+	help
+	  Build the KUnit suite "tsl2521_pm" into the tsl2521 module.
+	  The suite tests the suspend and resume callbacks with a fake chip
+	  and does no I2C access. It runs when the module loads, and needs
+	  the KUnit framework in the kernel. Say N for production builds.

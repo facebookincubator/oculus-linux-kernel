@@ -581,6 +581,23 @@ static int hfi_enc_set_panic_events(struct sde_encoder_virt *enc, bool enable)
 	return ret;
 }
 
+void hfi_enc_wake_pending_waiters(struct drm_encoder *drm_enc)
+{
+	struct sde_encoder_virt *sde_enc;
+	struct hfi_encoder *hfi_enc;
+
+	if (!drm_enc)
+		return;
+
+	sde_enc = to_sde_encoder_virt(drm_enc);
+	hfi_enc = to_hfi_encoder(sde_enc);
+	if (!hfi_enc)
+		return;
+
+	SDE_EVT32(DRMID(drm_enc));
+	wake_up_all(&hfi_enc->pending_kickoff_wq);
+}
+
 static int hfi_encoder_helper_wait_for_event(struct hfi_encoder *hfi_enc,
 		struct sde_encoder_wait_info *info, u32 event)
 {
@@ -590,6 +607,7 @@ static int hfi_encoder_helper_wait_for_event(struct hfi_encoder *hfi_enc,
 	ktime_t cur_ktime;
 	ktime_t exp_ktime = ktime_add_ms(ktime_get(), timeout_ms);
 	u32 curr_atomic_cnt = atomic_read(info->atomic_cnt);
+	bool ssr_bail = false;
 	struct hfi_kms *hfi_kms;
 	struct sde_kms *sde_kms;
 	struct sde_encoder_virt *sde_enc = hfi_enc->sde_base;
@@ -602,8 +620,10 @@ static int hfi_encoder_helper_wait_for_event(struct hfi_encoder *hfi_enc,
 	}
 
 	do {
+		/* wake on SSR too, else the check below costs a full timeout first */
 		rc = wait_event_timeout(*(info->wq),
-				atomic_read(info->atomic_cnt) == info->count_check,
+				atomic_read(info->atomic_cnt) == info->count_check ||
+				atomic_read(&hfi_kms->ssr_in_progress),
 				wait_time_jiffies);
 		cur_ktime = ktime_get();
 
@@ -618,11 +638,23 @@ static int hfi_encoder_helper_wait_for_event(struct hfi_encoder *hfi_enc,
 		}
 		if (atomic_read(&hfi_kms->ssr_in_progress)) {
 			SDE_ERROR("ssr in progress, return timeout\n");
+			/* the SSR wakeup is not the frame landing; report failure */
+			rc = 0;
+			ssr_bail = true;
 			break;
 		}
 	} while ((atomic_read(info->atomic_cnt) != info->count_check) &&
 				(rc == 0) &&
 				(ktime_compare_safe(exp_ktime, cur_ktime) > 0));
+
+	/*
+	 * A frame event that never arrives is the earliest sign the DCP has gone
+	 * quiet - these start failing seconds into a wedge, long before the next
+	 * blocking command exposes it. Bailing out because an SSR is already
+	 * running says nothing about the DCP, so it is not reported.
+	 */
+	if (!ssr_bail)
+		hfi_adapter_note_event_result(&hfi_kms->hfi_client, rc == 0);
 
 	return rc;
 }
@@ -642,12 +674,17 @@ static int _hfi_enc_wait_for_commit_done(struct hfi_encoder *hfi_enc)
 	struct sde_encoder_wait_info wait_info = {0};
 	struct sde_encoder_virt *sde_enc;
 	u32 event;
+	int entry_cnt;
 	struct drm_encoder *drm_enc;
 
 	sde_enc = hfi_enc->sde_base;
 
 	wait_info.wq = &hfi_enc->pending_kickoff_wq;
 	wait_info.atomic_cnt = &sde_enc->pending_commit_cnt;
+
+	/* wait for this commit only; an absolute wait never recovers from a bias */
+	entry_cnt = atomic_read(&sde_enc->pending_commit_cnt);
+	wait_info.count_check = entry_cnt > 0 ? entry_cnt - 1 : 0;
 
 	drm_enc = &sde_enc->base;
 	wait_info.timeout_ms =

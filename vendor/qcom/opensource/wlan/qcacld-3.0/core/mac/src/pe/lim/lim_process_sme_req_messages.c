@@ -3064,20 +3064,9 @@ lim_fill_pe_session(struct mac_context *mac_ctx, struct pe_session *session,
 				   HI_RSSI_SCAN_RSSI_DELTA, &temp);
 	hi_rssi_scan_rssi_delta = temp.uint_value;
 
-	if (WLAN_REG_IS_24GHZ_CH_FREQ(bss_desc->chan_freq) &&
-	    (abs(bss_desc->rssi) >
-	     (neighbor_lookup_threshold - hi_rssi_scan_rssi_delta))) {
-		pe_debug("Enabling HI_RSSI, rssi: %d lookup_th: %d, delta:%d",
-			 bss_desc->rssi, neighbor_lookup_threshold,
-			 hi_rssi_scan_rssi_delta);
-		wlan_cm_set_disable_hi_rssi(mac_ctx->pdev, session->vdev_id,
-					    false);
-	} else {
-		wlan_cm_set_disable_hi_rssi(mac_ctx->pdev, session->vdev_id,
-					    true);
-		pe_debug("Disabling HI_RSSI, AP freq=%d, rssi=%d",
-			  bss_desc->chan_freq, bss_desc->rssi);
-	}
+	/* Firmware will take care of checking hi_scan rssi delta */
+	wlan_cm_set_disable_hi_rssi(mac_ctx->pdev, session->vdev_id, false);
+	pe_debug("Enabling HI_RSSI, delta:%d", hi_rssi_scan_rssi_delta);
 
 	if (session->opmode == QDF_STA_MODE)
 		session->enable_bcast_probe_rsp =
@@ -4465,8 +4454,7 @@ static void lim_prepare_and_send_deauth(struct mac_context *mac_ctx,
 	deauth_req.vdev_id = req->req.vdev_id;
 	qdf_mem_copy(deauth_req.bssid.bytes, pe_session->bssId,
 		     QDF_MAC_ADDR_SIZE);
-	deauth_req.bssid = deauth_req.bssid;
-	deauth_req.peer_macaddr = req->req.bssid;
+	deauth_req.peer_macaddr = deauth_req.bssid;
 	deauth_req.reasonCode = req->req.reason_code;
 
 	msg.bodyptr = &deauth_req;
@@ -5283,6 +5271,7 @@ void lim_parse_tpe_ie(struct mac_context *mac, struct pe_session *session,
 	enum reg_6g_client_type client_mobility_type;
 	struct ch_params ch_params = {0};
 	tDot11fIEtransmit_power_env single_tpe;
+	uint8_t expect_num;
 	/*
 	 * PSD is power spectral density, incoming TPE could contain
 	 * non PSD info, or PSD info, or both, so need to keep track of them
@@ -5362,8 +5351,19 @@ void lim_parse_tpe_ie(struct mac_context *mac, struct pe_session *session,
 	curr_op_freq = session->curr_op_freq;
 	bw_val = wlan_reg_get_bw_value(session->ch_width);
 
+	pe_debug("psd_set: %d, non_psd_set: %d, reg_count: %d, local_count: %d, freq: %d, seg0: %d, seg1: %d, bw_val: %d psd_index: %u non_psd_index %u",
+		 psd_set, non_psd_set, reg_tpe_count, local_tpe_count,
+		 session->curr_op_freq, session->ch_center_freq_seg0,
+		 session->ch_center_freq_seg1, bw_val, psd_index,
+		 non_psd_index);
+
 	if (non_psd_set && !psd_set) {
 		single_tpe = tpe_ies[non_psd_index];
+		expect_num = lim_get_num_pwr_levels(false, session->ch_width);
+		if (expect_num > 0)
+			single_tpe.max_tx_pwr_count =
+			QDF_MIN(single_tpe.max_tx_pwr_count, expect_num - 1);
+
 		vdev_mlme->reg_tpc_obj.is_psd_power = false;
 		vdev_mlme->reg_tpc_obj.eirp_power = 0;
 		bw_num = sizeof(get_next_higher_bw) /
@@ -5399,9 +5399,12 @@ void lim_parse_tpe_ie(struct mac_context *mac, struct pe_session *session,
 
 	if (psd_set) {
 		single_tpe = tpe_ies[psd_index];
+		expect_num = lim_get_num_pwr_levels(true, session->ch_width);
 		vdev_mlme->reg_tpc_obj.is_psd_power = true;
 		num_octets =
 			lim_get_num_tpe_octets(single_tpe.max_tx_pwr_count);
+		num_octets = QDF_MIN(num_octets, expect_num);
+
 		vdev_mlme->reg_tpc_obj.num_pwr_levels = num_octets;
 
 		ch_params.ch_width = session->ch_width;
@@ -5451,7 +5454,8 @@ void lim_parse_tpe_ie(struct mac_context *mac, struct pe_session *session,
 		single_tpe = tpe_ies[non_psd_index];
 		vdev_mlme->reg_tpc_obj.eirp_power =
 			single_tpe.tx_power[single_tpe.max_tx_pwr_count];
-		vdev_mlme->reg_tpc_obj.is_psd_power = false;
+		if (!psd_set)
+			vdev_mlme->reg_tpc_obj.is_psd_power = false;
 	}
 }
 

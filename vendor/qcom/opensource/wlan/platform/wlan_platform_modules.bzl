@@ -306,6 +306,7 @@ def _define_modules_for_target_variant(target, variant):
         includes = ["cnss_utils"],
         kconfig = "cnss_prealloc/Kconfig",
         defconfig = defconfig,
+        copts = ["-DCONFIG_WCNSS_SKB_PRE_ALLOC"],
         out = "cnss_prealloc.ko",
         kernel_build = kernel_build,
         #kernel_build = "//soc-repo:{}".format(tv),

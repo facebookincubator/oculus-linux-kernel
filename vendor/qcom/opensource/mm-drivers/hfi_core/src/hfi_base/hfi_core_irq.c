@@ -43,8 +43,17 @@ static irqreturn_t hfi_core_dcp_fatal_irq_handler(int irq, void *data)
 		drv_data->ssr_info.ssr_in_progress = true;
 	spin_unlock(&drv_data->ssr_info.spin_lock);
 
-	if (already_in_ssr)
+	if (already_in_ssr) {
+		HFI_CORE_ERR("DCP fatal irq %d while a restart is already running\n", irq);
 		return IRQ_HANDLED;
+	}
+
+	/*
+	 * The hardware fatal path is otherwise silent, which makes a DCP that
+	 * died on its own indistinguishable from a software-requested restart
+	 * when reading a bugreport after the fact.
+	 */
+	HFI_CORE_ERR("DCP raised a fatal irq %d, restarting\n", irq);
 
 	kthread_queue_work(&drv_data->ssr_info.ssr_worker, &drv_data->ssr_info.ssr_work);
 	HFI_CORE_DBG_SSR("Queuing ssr work\n");

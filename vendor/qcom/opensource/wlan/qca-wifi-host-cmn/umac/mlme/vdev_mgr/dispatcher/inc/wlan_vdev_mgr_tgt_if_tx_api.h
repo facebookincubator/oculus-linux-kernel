@@ -201,12 +201,26 @@ QDF_STATUS tgt_vdev_mgr_sta_ps_param_send(
 				struct sta_ps_params *param);
 
 /**
+ * tgt_vdev_mgr_tm_param_send() - API to send traffic monitoring
+ * configuration.
+ * @mlme_obj: pointer to vdev_mlme_obj
+ * @param: pointer to traffic_monitoring_params
+ *
+ * Return: QDF_STATUS - Success or Failure
+ */
+
+QDF_STATUS tgt_vdev_mgr_tm_param_send(
+				struct vdev_mlme_obj *mlme_obj,
+				struct traffic_monitoring_params *param);
+
+/**
  * tgt_vdev_mgr_beacon_cmd_send() – API to send beacon
  * @mlme_obj: pointer to vdev_mlme_obj
  * @param: pointer to beacon_params
  *
  * Return: QDF_STATUS - Success or Failure
  */
+
 QDF_STATUS tgt_vdev_mgr_beacon_cmd_send(
 				struct vdev_mlme_obj *mlme_obj,
 				struct beacon_params *param);

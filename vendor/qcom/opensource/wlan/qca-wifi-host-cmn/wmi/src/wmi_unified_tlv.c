@@ -2163,6 +2163,54 @@ static QDF_STATUS send_set_sta_ps_param_cmd_tlv(wmi_unified_t wmi_handle,
 }
 
 /**
+ * send_set_tm_param_cmd_tlv() - set traffic monitoring parameters
+ * @wmi_handle: wmi handle
+ * @param: pointer to traffic_monitoring parameter structure
+ *
+ * Return: QDF_STATUS_SUCCESS for success or error code
+ */
+static QDF_STATUS
+send_set_tm_param_cmd_tlv(wmi_unified_t wmi_handle,
+			  struct traffic_monitoring_params *param)
+{
+	wmi_vdev_traffic_monitoring_cmd_fixed_param *cmd;
+	wmi_buf_t buf;
+	int32_t len = sizeof(*cmd);
+	QDF_STATUS ret;
+
+	buf = wmi_buf_alloc(wmi_handle, len);
+	if (!buf)
+		return QDF_STATUS_E_NOMEM;
+
+	cmd = (wmi_vdev_traffic_monitoring_cmd_fixed_param *)
+			wmi_buf_data(buf);
+	WMITLV_SET_HDR(&cmd->tlv_header,
+		       WMITLV_TAG_STRUC_wmi_vdev_traffic_monitoring_cmd_fixed_param,
+		       WMITLV_GET_STRUCT_TLVLEN
+			       (wmi_vdev_traffic_monitoring_cmd_fixed_param));
+
+	cmd->vdev_id = param->vdev_id;
+	cmd->data_threshold = param->perf_data_threshold;
+	cmd->traffic_monitoring_time = param->traffic_monitoring_time;
+
+	wmi_debug("Set Tm param vdevId %d Threshold %u time %u",
+		  param->vdev_id, param->perf_data_threshold,
+		  param->traffic_monitoring_time);
+	wmi_mtrace(WMI_VDEV_TRAFFIC_MONITORING_CMDID, cmd->vdev_id, 0);
+
+	ret = wmi_unified_cmd_send(wmi_handle, buf, len,
+				   WMI_VDEV_TRAFFIC_MONITORING_CMDID);
+	if (QDF_IS_STATUS_ERROR(ret)) {
+		wmi_err("Failed to send traffic monitoring command ret = %d",
+			ret);
+		wmi_buf_free(buf);
+		return QDF_STATUS_E_FAILURE;
+	}
+
+	return 0;
+}
+
+/**
  * send_crash_inject_cmd_tlv() - inject fw crash
  * @wmi_handle: wmi handle
  * @param: ponirt to crash inject parameter structure
@@ -18108,6 +18156,7 @@ struct wmi_ops tlv_ops =  {
 	.extract_sar_cap_service_ready_ext2 =
 				extract_sar_cap_service_ready_ext2_tlv,
 	.extract_pdev_utf_event = extract_pdev_utf_event_tlv,
+	.send_set_tm_param_cmd = send_set_tm_param_cmd_tlv,
 	.wmi_set_htc_tx_tag = wmi_set_htc_tx_tag_tlv,
 	.extract_fips_event_data = extract_fips_event_data_tlv,
 #ifdef WLAN_FEATURE_FIPS_BER_CCMGCM
@@ -19292,6 +19341,10 @@ static void populate_tlv_service(uint32_t *wmi_service)
 	wmi_service[wmi_service_chipset_logging_support] =
 				WMI_SERVICE_CHIPSET_LOGGING_SUPPORT;
 #endif
+	wmi_service[wmi_service_self_mld_roam_between_dbs_and_hbs] =
+			WMI_SERVICE_SELF_MLD_ROAM_BETWEEN_DBS_AND_HBS;
+	wmi_service[wmi_service_vdev_traffic_monitoring] =
+				WMI_SERVICE_VDEV_TRAFFIC_MONITORING;
 }
 
 /**

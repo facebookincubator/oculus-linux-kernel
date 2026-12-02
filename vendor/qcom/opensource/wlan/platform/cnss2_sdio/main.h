@@ -95,6 +95,9 @@ enum cnss_driver_state {
 	CNSS_DRIVER_RECOVERING,
 	CNSS_DEVICE_RESET,
 	CNSS_SSR_DUMP_IN_PROGRESS,
+	CNSS_POWER_OFF,
+	CNSS_DRIVER_FW_SSR_IN_PROGRESS,
+	CNSS_DRIVER_SMC_SSR_IN_PROGRESS,
 };
 
 struct cnss_recovery_data {
@@ -464,6 +467,7 @@ struct cnss_plat_data {
 	struct completion fw_assert_complete;
 	struct notifier_block smc_tsf_nb;
 	struct smc_notif_info *smc_tsf_notif;
+	struct notifier_block reboot_nb;
 	struct completion time_sync_notif;
 	struct cnss_control_params ctrl_params;
 	struct mutex ts_lock; /* mutex to update time sync period */

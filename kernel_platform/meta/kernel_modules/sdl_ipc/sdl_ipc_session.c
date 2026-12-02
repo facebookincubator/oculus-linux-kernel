@@ -22,6 +22,47 @@
 #define to_sdl_session(endpoint) (container_of((endpoint), struct sdl_ipc_session, ept))
 #define to_sdl_session_from_rpdev(rpdev) (container_of((rpdev), struct sdl_ipc_session, rpmsg))
 
+static ssize_t open_status_show(struct sdl_ipc_session *session, const bool *status, char *buf)
+{
+	bool open;
+
+	rt_mutex_lock(&session->session_lock);
+	open = *status;
+	rt_mutex_unlock(&session->session_lock);
+
+	return sysfs_emit(buf, "%d\n", open);
+}
+
+static ssize_t local_open_show(struct device *dev, struct device_attribute *attr, char *buf)
+{
+	struct sdl_ipc_session *session = to_sdl_session_from_rpdev(to_rpmsg_device(dev));
+
+	return open_status_show(session, &session->open_status_local, buf);
+}
+static DEVICE_ATTR_RO(local_open);
+
+static ssize_t remote_open_show(struct device *dev, struct device_attribute *attr, char *buf)
+{
+	struct sdl_ipc_session *session = to_sdl_session_from_rpdev(to_rpmsg_device(dev));
+
+	return open_status_show(session, &session->open_status_remote, buf);
+}
+static DEVICE_ATTR_RO(remote_open);
+
+static struct attribute *sdl_ipc_session_attrs[] = {
+	&dev_attr_local_open.attr,
+	&dev_attr_remote_open.attr,
+	NULL,
+};
+ATTRIBUTE_GROUPS(sdl_ipc_session);
+
+static void sdl_ipc_session_notify_attr(struct sdl_ipc_session *session, const char *attr)
+{
+	if (session->enabled) {
+		sysfs_notify(&session->rpmsg.dev.kobj, NULL, attr);
+	}
+}
+
 static void sdl_ipc_session_op_destroy_ept(struct rpmsg_endpoint *ept);
 static int sdl_ipc_session_op_send(struct rpmsg_endpoint *ept, void *data, int len);
 static int sdl_ipc_session_op_trysend(struct rpmsg_endpoint *ept, void *data, int len);
@@ -58,6 +99,7 @@ static void sdl_ipc_session_op_destroy_ept(struct rpmsg_endpoint *ept)
 {
 	struct sdl_ipc_session *session = to_sdl_session(ept);
 	bool skip_locking = atomic_read(&session->destruction_announced);
+	bool local_changed = false;
 	int ret;
 
 	dev_info(&session->sdl_instance->spi->dev,
@@ -74,6 +116,7 @@ static void sdl_ipc_session_op_destroy_ept(struct rpmsg_endpoint *ept)
 	memset(ept, 0, sizeof(*ept));
 
 	/* update local state */
+	local_changed = session->open_status_local;
 	session->open_status_local = 0;
 	session->open_status_pending = 1;
 
@@ -99,6 +142,10 @@ static void sdl_ipc_session_op_destroy_ept(struct rpmsg_endpoint *ept)
 		rt_mutex_unlock(&session->session_lock);
 	} else {
 		atomic_set(&session->destruction_announced, 0);
+	}
+
+	if (local_changed) {
+		sdl_ipc_session_notify_attr(session, "local_open");
 	}
 }
 
@@ -234,6 +281,7 @@ static struct rpmsg_endpoint *sdl_ipc_session_op_create_ept(struct rpmsg_device 
 							    struct rpmsg_channel_info chinfo)
 {
 	struct sdl_ipc_session *session = to_sdl_session(rpdev->ept);
+	bool local_opened = false;
 	int ret;
 
 	rt_mutex_lock(&session->session_lock);
@@ -276,6 +324,7 @@ static struct rpmsg_endpoint *sdl_ipc_session_op_create_ept(struct rpmsg_device 
 	session->ept.rx_done = true;
 	session->open_status_local = 1;
 	session->open_status_pending = 1;
+	local_opened = true;
 
 	/* trigger state-machine to send connect notification */
 	ret = sdl_ipc_datalink_request_work(&session->sdl_instance->datalink);
@@ -295,6 +344,10 @@ static struct rpmsg_endpoint *sdl_ipc_session_op_create_ept(struct rpmsg_device 
 	}
 
 	rt_mutex_unlock(&session->session_lock);
+
+	if (local_opened) {
+		sdl_ipc_session_notify_attr(session, "local_open");
+	}
 
 	dev_info(&session->sdl_instance->spi->dev,
 		 "%s: registered endpoint for session=\"%s\"\n",
@@ -611,6 +664,7 @@ int sdl_ipc_session_post_sync(struct sdl_ipc_session *session)
 	session->rpmsg.dev.of_node = session->rpmsg_of_node;
 	session->rpmsg.dev.release = sdl_ipc_session_rpmsg_release;
 	session->rpmsg.dev.parent = &sdl_instance->spi->dev;
+	session->rpmsg.dev.groups = sdl_ipc_session_groups;
 
 	atomic_set(&session->cleanup_in_progress, 0);
 
@@ -712,6 +766,8 @@ err:
 
 int sdl_ipc_session_process_notif(struct sdl_ipc_session *session, struct sdl_ipc_notif *notif)
 {
+	bool remote_changed = false;
+
 	if (!session)
 		return -EINVAL;
 
@@ -722,12 +778,14 @@ int sdl_ipc_session_process_notif(struct sdl_ipc_session *session, struct sdl_ip
 	if (notif->open && !session->open_status_remote) {
 		// transition to open
 		session->open_status_remote = true;
+		remote_changed = true;
 	} else if (!notif->open && session->open_status_remote) {
 		// transition to closed
 		session->open_status_remote = false;
 		// clear tx buffer so we don't send after close
 		session->ringbuf_tx.head = 0;
 		session->ringbuf_tx.tail = 0;
+		remote_changed = true;
 	}
 
 	dev_dbg(&session->sdl_instance->spi->dev,
@@ -736,6 +794,11 @@ int sdl_ipc_session_process_notif(struct sdl_ipc_session *session, struct sdl_ip
 		notif->open, notif->credit, session->credits_tx);
 
 	rt_mutex_unlock(&session->session_lock);
+
+	if (remote_changed) {
+		sdl_ipc_session_notify_attr(session, "remote_open");
+	}
+
 	return 0;
 }
 

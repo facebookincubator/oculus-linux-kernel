@@ -1311,4 +1311,35 @@ void wlan_release_peer_key_wakelock(struct wlan_objmgr_pdev *pdev,
  */
 QDF_STATUS
 mlme_clear_peer_private_object_data(struct wlan_objmgr_peer *peer);
+
+/**
+ * wlan_mlme_is_fw_akm_supported() - Check if an AKM is supported by firmware
+ * @psoc: pointer to psoc object
+ * @fw_akm: AKM value to check against fw_akm_bitmap
+ *
+ * Return: true if @fw_akm is set in fw_akm_bitmap, else false
+ */
+bool wlan_mlme_is_fw_akm_supported(struct wlan_objmgr_psoc *psoc,
+				   uint8_t fw_akm);
+
+/**
+ * wlan_mlme_filter_akm_suites() - Filter AKM suites based on firmware
+ *   capability
+ * @psoc: pointer to psoc object
+ * @akm_suites: input array of nl80211 AKM suite values
+ * @num_akm_suites: number of entries in @akm_suites
+ * @filtered_akm_suites: output array to be filled with supported AKM suites;
+ *   must be at least @num_akm_suites elements long
+ *
+ * For each AKM in @akm_suites that appears in the internal firmware capability
+ * table, checks whether the firmware advertises support via fw_akm_bitmap.
+ * AKMs not present in the table are always considered supported.
+ *
+ * Return: number of AKM suites written into @filtered_akm_suites
+ */
+uint32_t wlan_mlme_filter_akm_suites(struct wlan_objmgr_psoc *psoc,
+				     const uint32_t *akm_suites,
+				     uint32_t num_akm_suites,
+				     uint32_t *filtered_akm_suites);
+
 #endif

@@ -62,6 +62,13 @@ int hfi_encoder_init(struct drm_device *dev, struct sde_encoder_virt *sde_enc);
  * @Returns:    0 on success, error code on failure
  */
 int hfi_set_power_vote(bool enable);
+
+/**
+ * hfi_enc_wake_pending_waiters - release anyone parked on the encoder's kickoff
+ *	waitqueue, so an SSR teardown does not have to wait out their timeout
+ * @drm_enc:    Pointer to drm encoder
+ */
+void hfi_enc_wake_pending_waiters(struct drm_encoder *drm_enc);
 #else
 int hfi_encoder_init(struct drm_device *dev, struct sde_encoder_virt *sde_enc)
 {
@@ -71,6 +78,10 @@ int hfi_encoder_init(struct drm_device *dev, struct sde_encoder_virt *sde_enc)
 static inline int hfi_set_power_vote(bool enable)
 {
 	return 0;
+}
+
+static inline void hfi_enc_wake_pending_waiters(struct drm_encoder *drm_enc)
+{
 }
 #endif // IS_ENABLED(CONFIG_MDSS_HFI)
 

@@ -24,7 +24,7 @@ WTECH_SELECT += CONFIG_INPUT_PIXART_OTS_PAT9401_SWITCH=m
 ifneq ($(findstring vendor,$(LOCAL_PATH)),)
 
 ifneq ($(findstring opensource,$(LOCAL_PATH)),)
-    WTECH_BLD_DIR :=  $(abspath .)/vendor/qcom/opensource/coproc-kernel
+    WTECH_BLD_DIR :=  $(abspath .)/$(BOARD_OPENSOURCE_DIR)/coproc-kernel
 endif # opensource
 
 DLKM_DIR := $(TOP)/device/qcom/common/dlkm

@@ -767,6 +767,18 @@ void hif_free_bus_request(struct hif_sdio_dev *device,
 	qdf_spin_unlock_irqrestore(&device->lock);
 }
 
+static inline void hif_sleep_before_mask_interrupt(struct hif_sdio_dev *device)
+{
+	uint16_t manfid;
+
+	manfid = device->id->device & MANUFACTURER_ID_AR6K_BASE_MASK;
+
+	if (manfid == MANUFACTURER_ID_QCN7605_BASE)
+		return;
+
+	msleep(100);
+}
+
 int hif_device_suspend(struct hif_softc *ol_sc, struct device *dev)
 {
 	struct sdio_func *func = dev_to_sdio_func(dev);
@@ -835,7 +847,7 @@ int hif_device_suspend(struct hif_softc *ol_sc, struct device *dev)
 		return 0;
 	} else {
 		hif_info("deep sleep enter");
-		msleep(100);
+		hif_sleep_before_mask_interrupt(device);
 		hif_mask_interrupt(device);
 		device->device_state = HIF_DEVICE_STATE_DEEPSLEEP;
 		return 0;

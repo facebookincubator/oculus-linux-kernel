@@ -52,6 +52,9 @@ struct hif_sdio_softc {
 	unsigned long ramdump_size;
 	struct targetdef_s *targetdef;
 	struct hostdef_s *hostdef;
+#ifdef FEATURE_RUNTIME_PM
+	struct hif_runtime_pm_ctx rpm_ctx;
+#endif
 };
 
 #if defined(CONFIG_ATH_PROCFS_DIAG_SUPPORT)

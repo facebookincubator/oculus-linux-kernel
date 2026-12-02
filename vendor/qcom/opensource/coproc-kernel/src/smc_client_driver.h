@@ -118,6 +118,7 @@ struct qcom_smc {
 	struct workqueue_struct *smc_wq;
 	bool is_smc_ssr;
 	atomic_t recovery;
+	atomic_t client_recovery;
 	atomic_t coredump;
 	atomic_t smc_state;
 	atomic_t smc_up_retries;
@@ -215,5 +216,7 @@ int get_smc_version_info(SmcVersionInfo_t *SmcVersion);
 int smc_time_sync(void);
 
 int reset_smc_subsystem(void);
+
+int smc_recovery_api_for_client(void);
 
 #endif /* SMC_CLIENT_DRIVER_H */

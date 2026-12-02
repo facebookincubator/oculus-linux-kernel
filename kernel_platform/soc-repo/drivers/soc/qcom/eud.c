@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-only
 /*
  * Copyright (c) 2016-2021, The Linux Foundation. All rights reserved.
- * Copyright (c) 2023-2025 Qualcomm Innovation Center, Inc. All rights reserved.
+ * Copyright (c) Qualcomm Technologies, Inc. and/or its subsidiaries.
  */
 
 #include <linux/kernel.h>
@@ -679,7 +679,7 @@ static int msm_eud_suspend(struct device *dev)
 {
 	struct eud_chip *chip = dev_get_drvdata(dev);
 
-	if (chip->need_phy_clk_vote && chip->eud_ahb2phy_clk)
+	if (chip->eud_enabled && chip->need_phy_clk_vote && chip->eud_ahb2phy_clk)
 		clk_disable_unprepare(chip->eud_ahb2phy_clk);
 
 	return 0;
@@ -690,7 +690,7 @@ static int msm_eud_resume(struct device *dev)
 	struct eud_chip *chip = dev_get_drvdata(dev);
 	int ret = 0;
 
-	if (chip->need_phy_clk_vote && chip->eud_ahb2phy_clk) {
+	if (chip->eud_enabled && chip->need_phy_clk_vote && chip->eud_ahb2phy_clk) {
 		ret = clk_prepare_enable(chip->eud_ahb2phy_clk);
 		if (ret)
 			dev_err(chip->dev, "%s failed to vote ahb2phy clk %d\n",

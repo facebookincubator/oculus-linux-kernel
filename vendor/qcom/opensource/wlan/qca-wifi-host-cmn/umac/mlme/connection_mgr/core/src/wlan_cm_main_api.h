@@ -805,6 +805,25 @@ void cm_vdev_scan_cancel(struct wlan_objmgr_pdev *pdev,
 			 struct wlan_objmgr_vdev *vdev);
 
 /**
+ * cm_pdev_scan_cancel() - Cancel all scans on the pdev
+ * @pdev: pdev object
+ * @vdev: vdev object of the connecting vdev
+ *
+ * Cancel all scans on the pdev (not just a single vdev) before starting
+ * connection. This prevents long-duration scans on other vdevs (e.g.,
+ * P2P-ROC) from blocking the VDEV_START critical channel request, which
+ * can cause timeouts and crashes.
+ *
+ * Synchronously cancels and waits, bounded to 200ms, so a connect
+ * attempt does not race with an in-progress scan. Must only be called
+ * from the connect request's calling thread (dispatcher entry point).
+ *
+ * Return: void
+ */
+void cm_pdev_scan_cancel(struct wlan_objmgr_pdev *pdev,
+      struct wlan_objmgr_vdev *vdev);
+
+/**
  * cm_vdev_scan_cancel_sync() - Synchronously cancel all scans for a vdev
  * @pdev: pdev pointer
  * @vdev: vdev pointer

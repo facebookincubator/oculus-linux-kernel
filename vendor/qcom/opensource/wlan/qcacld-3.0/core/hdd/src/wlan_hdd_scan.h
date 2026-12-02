@@ -51,6 +51,15 @@ extern const struct nla_policy scan_policy[
 int hdd_scan_context_init(struct hdd_context *hdd_ctx);
 void hdd_scan_context_destroy(struct hdd_context *hdd_ctx);
 
+/**
+ * wlan_hdd_strip_mbo_ie() - Strip MBO IE from a probe request IE buffer
+ * @ie: IE buffer to strip from
+ * @ie_len: Pointer to length of @ie, updated in place after stripping
+ *
+ * Return: None
+ */
+void wlan_hdd_strip_mbo_ie(uint8_t *ie, uint16_t *ie_len);
+
 int wlan_hdd_cfg80211_scan(struct wiphy *wiphy,
 			   struct cfg80211_scan_request *request);
 

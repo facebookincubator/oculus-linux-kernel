@@ -28,6 +28,9 @@
 #include "qcn_sdio.h"
 #include <soc/qcom/sdhci-msm.h>
 #include <linux/ipc_logging.h>
+#include <linux/debugfs.h>
+#include <linux/seq_file.h>
+#include <linux/pm_runtime.h>
 
 #define SDIO_CCCR_INTERRUPT_EXTENSION  0x16
 #define SDIO_SUPPORT_ASYNC_INTR        (1<<0)
@@ -105,6 +108,10 @@ struct qcn_sdio {
 	struct semaphore sem_rw_comp_thread;
 	int rw_comp_shutdown;
 	atomic_t oob_wake_irq;
+	struct dentry *debugfs_dir;
+	struct qcn_sdio_rw_history_entry rw_history[QCN_SDIO_RW_HISTORY_MAX];
+	u32 rw_history_idx;
+	spinlock_t lock_history;
 };
 
 static struct qcn_sdio *sdio_ctxt;
@@ -116,7 +123,10 @@ static struct list_head cinfo_head;
 static atomic_t status;
 static atomic_t xport_status;
 static atomic_t meson_card_state;
-static atomic_t meson_suspended;
+static atomic_t target_suspended;
+static atomic_t rtpm_suspend;
+static atomic_t oob_irq_enabled;
+static atomic_t fw_suspend_rejected;
 static spinlock_t async_lock;
 static void *ipc_log_ctxt;
 static void qcn_sdio_fw_assert(struct work_struct *work);
@@ -127,6 +137,8 @@ static struct task_struct *reset_task;
 static bool htc_ready;
 
 static int qcn_create_sysfs(struct device *dev);
+static void qcn_sdio_debugfs_create(void);
+static void qcn_sdio_debugfs_destroy(void);
 
 #if (QCN_SDIO_META_VER_0)
 #define	META_INFO(event, data)						  \
@@ -165,8 +177,8 @@ static int qcn_create_sysfs(struct device *dev);
 #define	SDIO_STUFF_MASK		1
 #define	SDIO_BLOCKSZ_MASK	0x1FF
 #define	SDIO_DATA_MASK		0xFF
-#define QCN_SDIO_LP_LHI_LEVENT_TIMEOUT 100
-#define SDIO_RESET_RETRY_CNT 2
+#define QCN_SDIO_LP_LHI_LEVENT_TIMEOUT 500
+#define QCN_SDIO_RESUME_SUSPEND_WINDOW_MS 15
 
 static inline
 void qcn_sdio_set_cmd53_arg(u32 *arg, u8 rw, u8 func, u8 mode, u8 opcode,
@@ -271,6 +283,13 @@ static struct qcn_sdio_rw_info *qcn_sdio_alloc_rw_req(void)
 	list_del(&rw_req->list);
 	atomic_dec(&sdio_ctxt->free_list_count);
 	spin_unlock_bh(&sdio_ctxt->lock_free_q);
+
+	rw_req->ts_irq = 0;
+	rw_req->ts_queued = 0;
+	rw_req->ts_dequeued = 0;
+	rw_req->ts_xfer_done = 0;
+	rw_req->ts_comp_queued = 0;
+	rw_req->ts_comp_done = 0;
 
 	return rw_req;
 }
@@ -447,57 +466,93 @@ exit:
 	return ret;
 }
 
-static int qcn_sdio_suspend(struct device *dev)
+static int qcn_sdio_bus_suspend(struct device *dev)
 {
 	int ret = 0;
 
-	if (!atomic_read(&meson_card_state)) {
-		ret = sdio_set_host_pm_flags(sdio_ctxt->func,
-					     MMC_PM_KEEP_POWER);
-		if (ret) {
-			qcn_pr_err("Failed to set PM flags: %d\n", ret);
-			return ret;
-		}
-		return 0;
-	}
-
-	reinit_completion(&meson_suspend_allowed);
-
-	ret = qcn_sdio_pm(LPM_ENTER);
-	if (ret) {
-		qcn_pr_err("Failed to suspend\n");
-		return ret;
-	}
-
 	sdio_set_host_pm_flags(sdio_ctxt->func, MMC_PM_KEEP_POWER);
+
+	flush_work(&sdio_ctxt->qcn_sdio_gpio_irq_w);
+	atomic_set(&fw_suspend_rejected, 0);
+
+	if (!atomic_xchg(&oob_irq_enabled, 1))
+		enable_irq(sdio_gpio_info->wake_irq);
 
 	ret = enable_oob_interupts();
 	if (ret)
-		goto resume;
+		return ret;
 
 	ret = qcn_send_lpm_indication();
 	if (ret)
 		goto disable_oob;
 
+	reinit_completion(&meson_resume_complete);
+
 	ret = wait_for_completion_timeout(&meson_suspend_allowed,
 			msecs_to_jiffies(QCN_SDIO_LP_LHI_LEVENT_TIMEOUT));
 	if (!ret) {
-		qcn_pr_err("Didn't get allow response from Meson\n");
+		pr_err("Didn't get allow response from Meson, gpio=%d\n",
+		       gpio_get_value(sdio_gpio_info->wake_gpio));
+		ret = -ETIMEDOUT;
 		goto disable_oob;
 	}
-	atomic_set(&meson_suspended, 1);
-	reinit_completion(&meson_resume_complete);
+
+	if (atomic_read(&fw_suspend_rejected)) {
+		pr_err("FW rejected suspend request\n");
+		ret = -EBUSY;
+		goto disable_oob;
+	}
 
 	return 0;
 
 disable_oob:
 	disable_oob_interupts();
-resume:
-	qcn_sdio_pm(LPM_EXIT);
-	return -EBUSY;
+	return ret;
 }
 
-static int qcn_sdio_resume(struct device *dev)
+static int qcn_sdio_suspend(struct device *dev)
+{
+	u64 ts_tmp, ts_pm = 0, ts_bus = 0;
+	int ret = 0;
+
+	if (!atomic_read(&meson_card_state)) {
+		ret = sdio_set_host_pm_flags(sdio_ctxt->func,
+					     MMC_PM_KEEP_POWER);
+		if (ret)
+			qcn_pr_err("Failed to set PM flags: %d\n", ret);
+		goto done;
+	}
+
+	qcn_pr_info("system suspend enter\n");
+
+	msleep(QCN_SDIO_RESUME_SUSPEND_WINDOW_MS);
+
+	reinit_completion(&meson_suspend_allowed);
+
+	ts_tmp = qcn_sdio_get_timestamp();
+	ret = qcn_sdio_pm(LPM_ENTER);
+	ts_pm = qcn_sdio_get_timestamp() - ts_tmp;
+	if (ret) {
+		qcn_pr_err("Failed to suspend\n");
+		goto done;
+	}
+
+	ts_tmp = qcn_sdio_get_timestamp();
+	ret = qcn_sdio_bus_suspend(dev);
+	ts_bus = qcn_sdio_get_timestamp() - ts_tmp;
+	if (ret) {
+		pr_err("SDIO bus suspend failed\n");
+		qcn_sdio_pm(LPM_EXIT);
+	}
+
+done:
+	qcn_pr_info("wlan_suspend=%llu us bus_suspend=%llu us ret=%d\n",
+		    ts_pm, ts_bus, ret);
+
+	return ret ? -EBUSY : 0;
+}
+
+static int qcn_sdio_bus_resume(struct device *dev)
 {
 	int ret, try_cnt = 0, MAX_RETRY_CNT = 3;
 
@@ -505,8 +560,7 @@ static int qcn_sdio_resume(struct device *dev)
 		return 0;
 	}
 
-	atomic_set(&meson_suspended, 0);
-	qcn_pr_info("pid %d", !in_interrupt() ? current->pid : 0);
+	atomic_set(&target_suspended, 0);
 
 	/* If Resume is FW triggered, we would have got OOB INTR by now.
 	 * Disable SDIO LPM mode and then wait for LP LHI event over
@@ -516,16 +570,16 @@ static int qcn_sdio_resume(struct device *dev)
 		qcn_pr_info("No need to toggle DAT1, OOB intr was received\n");
 		disable_oob_interupts();
 		atomic_set(&sdio_ctxt->oob_wake_irq, 0);
-		enable_irq(sdio_gpio_info->wake_irq);
+		if (!atomic_xchg(&oob_irq_enabled, 1))
+			enable_irq(sdio_gpio_info->wake_irq);
 		ret = wait_for_completion_timeout(
 			&meson_resume_complete,
 			msecs_to_jiffies(QCN_SDIO_LP_LHI_LEVENT_TIMEOUT));
 		if (!ret) {
 			qcn_pr_err("Failed to get LHI resumed event\n");
-			return 0;
-		} else {
-			goto resume;
+			return -ETIMEDOUT;
 		}
+		return 0;
 	}
 
 	/* Resume Triggered by APPS:
@@ -535,6 +589,27 @@ static int qcn_sdio_resume(struct device *dev)
 	 */
 	while (try_cnt++ < MAX_RETRY_CNT) {
 		sdio_claim_host(sdio_ctxt->func);
+
+		/* Detect concurrent FW self-wake via OOB; skip DAT1 toggle. */
+		if (atomic_xchg(&sdio_ctxt->oob_wake_irq, 0)) {
+			sdio_release_host(sdio_ctxt->func);
+			qcn_pr_info("OOB arrived before DAT1 toggle (try %d), skipping toggle\n",
+				    try_cnt);
+			disable_oob_interupts();
+			if (!atomic_xchg(&oob_irq_enabled, 1))
+				enable_irq(sdio_gpio_info->wake_irq);
+			ret = wait_for_completion_timeout(
+				&meson_resume_complete,
+				msecs_to_jiffies(QCN_SDIO_LP_LHI_LEVENT_TIMEOUT));
+			if (!ret) {
+				qcn_pr_err("FW resume timed out after late OOB detection\n");
+				schedule_work(&qcn_sdio_fw_assert_work);
+				return -ETIMEDOUT;
+			}
+			qcn_pr_info("Target resumed via OOB (late detect, try %d)\n", try_cnt);
+			return 0;
+		}
+
 		qcn_pr_info("toggling DAT1 GPIO pin\n");
 		sdhci_msm_toggle_dat1_gpio(sdio_ctxt->func);
 		sdio_release_host(sdio_ctxt->func);
@@ -544,30 +619,110 @@ static int qcn_sdio_resume(struct device *dev)
 			msecs_to_jiffies(QCN_SDIO_LP_LHI_LEVENT_TIMEOUT));
 		if (!ret) {
 			if (try_cnt < MAX_RETRY_CNT) {
-					qcn_pr_err("Failed to resume Meson, Retrying\n");
+					qcn_pr_err("Failed to resume target, Retrying\n");
 					continue;
 			}
-			qcn_pr_err("Failed to resume Meson after %d attempts\n", MAX_RETRY_CNT);
+			qcn_pr_err("Failed to resume target after %d attempts, gpio=%d\n",
+				   MAX_RETRY_CNT,
+				   gpio_get_value(sdio_gpio_info->wake_gpio));
 			schedule_work(&qcn_sdio_fw_assert_work);
 			return -ETIMEDOUT;
 		}
-		qcn_pr_info("Meson resumed after %d try\n", try_cnt);
+		qcn_pr_info("Target resumed after %d try\n", try_cnt);
 		disable_oob_interupts();
-		break;
+		return 0;
 	}
 
-resume:
-	return qcn_sdio_pm(LPM_EXIT);
+	return 0;
 }
 
-static int qcn_sdio_runtime_suspend(struct device *dev)
+static int qcn_sdio_resume(struct device *dev)
 {
-	return qcn_sdio_pm(LPM_RUNTIME_SUSPEND_ENTER);
+	u64 ts_tmp, ts_bus = 0, ts_pm = 0;
+	int ret = 0;
+
+	ts_tmp = qcn_sdio_get_timestamp();
+	ret = qcn_sdio_bus_resume(dev);
+	ts_bus = qcn_sdio_get_timestamp() - ts_tmp;
+	if (ret) {
+		pr_err("Failed to resume SDIO bus\n");
+		goto done;
+	}
+
+	ts_tmp = qcn_sdio_get_timestamp();
+	ret = qcn_sdio_pm(LPM_EXIT);
+	ts_pm = qcn_sdio_get_timestamp() - ts_tmp;
+
+done:
+	qcn_pr_info("bus_resume=%llu us wlan_resume=%llu us ret=%d\n",
+		    ts_bus, ts_pm, ret);
+	return ret ? -EBUSY : 0;
 }
 
 static int qcn_sdio_runtime_resume(struct device *dev)
 {
-	return qcn_sdio_pm(LPM_RUNTIME_SUSPEND_EXIT);
+	u64 ts_tmp, ts_bus = 0, ts_pm = 0;
+	int ret = 0;
+
+	qcn_pr_info("runtime resume enter\n");
+
+	ts_tmp = qcn_sdio_get_timestamp();
+	ret = qcn_sdio_bus_resume(dev);
+	ts_bus = qcn_sdio_get_timestamp() - ts_tmp;
+	if (ret) {
+		pr_err("Failed to runtime resume SDIO bus\n");
+		goto done;
+	}
+	atomic_set(&rtpm_suspend, 0);
+
+	ts_tmp = qcn_sdio_get_timestamp();
+	ret = qcn_sdio_pm(LPM_RUNTIME_SUSPEND_EXIT);
+	ts_pm = qcn_sdio_get_timestamp() - ts_tmp;
+
+done:
+	qcn_pr_info("bus_resume=%llu us wlan_resume=%llu us ret=%d\n",
+		    ts_bus, ts_pm, ret);
+	return ret ? -EBUSY : 0;
+}
+
+static int qcn_sdio_runtime_suspend(struct device *dev)
+{
+	u64 ts_tmp, ts_pm = 0, ts_bus = 0;
+	int ret = 0;
+
+	qcn_pr_info("runtime suspend enter\n");
+	if (!atomic_read(&meson_card_state)) {
+		ret = sdio_set_host_pm_flags(sdio_ctxt->func,
+					     MMC_PM_KEEP_POWER);
+		if (ret)
+			pr_err("Failed to set PM flags: %d\n", ret);
+		goto done;
+	}
+
+	reinit_completion(&meson_suspend_allowed);
+
+	ts_tmp = qcn_sdio_get_timestamp();
+	ret = qcn_sdio_pm(LPM_RUNTIME_SUSPEND_ENTER);
+	ts_pm = qcn_sdio_get_timestamp() - ts_tmp;
+	if (ret) {
+		pr_err("Failed to do runtime suspend\n");
+		goto done;
+	}
+
+	atomic_set(&rtpm_suspend, 1);
+	ts_tmp = qcn_sdio_get_timestamp();
+	ret = qcn_sdio_bus_suspend(dev);
+	ts_bus = qcn_sdio_get_timestamp() - ts_tmp;
+	if (ret) {
+		pr_err("SDIO bus runtime suspend failed\n");
+		atomic_set(&rtpm_suspend, 0);
+		qcn_sdio_pm(LPM_RUNTIME_SUSPEND_EXIT);
+	}
+
+done:
+	qcn_pr_info("wlan_suspend=%llu us bus_suspend=%llu us ret=%d\n",
+		    ts_pm, ts_bus, ret);
+	return ret ? -EBUSY : 0;
 }
 
 static int qcn_sdio_runtime_idle(struct device *dev)
@@ -649,6 +804,7 @@ static int qcn_read_crq_info(void)
 
 		switch (temp) {
 		case QCN_SDIO_CRQ_START:
+			sdio_ctxt->ch[cid]->ts_irq_rx = qcn_sdio_get_timestamp();
 			sdio_ctxt->ch[cid]->crq_len = len;
 			return ret;
 		case QCN_SDIO_CRQ_END:
@@ -659,6 +815,7 @@ static int qcn_read_crq_info(void)
 		}
 
 		ch_handle = &(sdio_ctxt->ch[cid]->ch_handle);
+		sdio_ctxt->ch[cid]->ts_irq_rx = qcn_sdio_get_timestamp();
 		if (sdio_ctxt->ch[cid]->ch_data.dl_data_avail_cb)
 			sdio_ctxt->ch[cid]->ch_data.dl_data_avail_cb(ch_handle,
 					sdio_ctxt->ch[cid]->crq_len);
@@ -849,9 +1006,12 @@ static int qcn_read_meta_info(void)
 			qcn_sdio_suspend(&sdio_ctxt->func->dev);
 			break;
 		case LHI_LP_EVENT_RSP_ALLOW:
+			atomic_set(&target_suspended, 1);
 			complete(&meson_suspend_allowed);
 			break;
 		case LHI_LP_EVENT_RSP_REJECT:
+			atomic_set(&fw_suspend_rejected, 1);
+			complete(&meson_suspend_allowed);
 			break;
 		case LHI_LP_EVENT_RSP_RESUMED:
 			complete(&meson_resume_complete);
@@ -863,7 +1023,11 @@ static int qcn_read_meta_info(void)
 	default:
 		if ((temp >= QCN_SDIO_META_START_CH0) &&
 				(temp < QCN_SDIO_META_START_CH1)) {
-			if (sdio_ctxt->ch[0] &&
+			if (sdio_ctxt->curr_sw_mode == QCN_SDIO_SW_MROM) {
+				qcn_pr_err("TTY event in MROM mode data 0x%x",
+					   data);
+				ret = -EINVAL;
+			} else if (sdio_ctxt->ch[0] &&
 				sdio_ctxt->ch[0]->ch_data.dl_meta_data_cb)
 				sdio_ctxt->ch[0]->ch_data.dl_meta_data_cb(
 					&(sdio_ctxt->ch[0]->ch_handle), data);
@@ -970,12 +1134,22 @@ static void qcn_sdio_gpio_irq_work_handler(struct work_struct *work)
 {
 	static int cnt;
 
-	qcn_pr_info("OOB intr work called %d times pid %d\n", cnt++,
-		!in_interrupt() ? current->pid : 0);
+	qcn_pr_info("OOB intr work called %d times pid %d, rtpm %d\n", cnt++,
+		!in_interrupt() ? current->pid : 0, atomic_read(&rtpm_suspend));
+
+	/* FW triggered resume via OOB while in RTPM suspend. */
+	if (atomic_read(&target_suspended) && atomic_read(&rtpm_suspend)) {
+		qcn_pr_info("FW triggered resume in RTPM\n");
+		pm_runtime_resume(&sdio_ctxt->func->dev);
+		return;
+	}
+
+	/* Receive SUSPEND_ALLOW via OOB */
 	qcn_sdio_irq_handler(sdio_ctxt->func);
 	qcn_pr_info("OOB intr done, re-enabling OOB intr pid %d\n",
 		!in_interrupt() ? current->pid : 0);
-	enable_irq(sdio_gpio_info->wake_irq);
+	if (!atomic_xchg(&oob_irq_enabled, 1))
+		enable_irq(sdio_gpio_info->wake_irq);
 }
 
 static irqreturn_t _qcn_sdio_irq_handler(int irq, void *dev_id)
@@ -983,16 +1157,29 @@ static irqreturn_t _qcn_sdio_irq_handler(int irq, void *dev_id)
 	static int count;
 
 	qcn_pr_info("Received OOB intr %d times, SDIO LPM state %d\n", count++,
-						atomic_read(&meson_suspended));
+						atomic_read(&target_suspended));
 	disable_irq_nosync(irq);
+	atomic_set(&oob_irq_enabled, 0);
 
-	/* FW triggered resume, wakeup the SDIO dev */
-	if (atomic_read(&meson_suspended)) {
+	/* FW triggered resume:
+	 * Case1: full APPS suspended:  wakeup the SDIO dev, dpm_resume()
+	 * Case2: RTPM suspend: need to runtime resume sdio dev but it
+	 * can't be called in IRQ context, so called from worker context.
+	 */
+
+	if (atomic_read(&target_suspended) && !atomic_read(&rtpm_suspend)) {
+		qcn_pr_info("FW triggered resume in APPS suspend\n");
 		atomic_set(&sdio_ctxt->oob_wake_irq, 1);
 		pm_wakeup_event(&sdio_ctxt->func->dev, 0);
-		atomic_set(&meson_suspended, 0);
+		atomic_set(&target_suspended, 0);
 		return IRQ_HANDLED;
 	}
+
+	/* Set oob_wake_irq in IRQ context for RTPM case so bus_resume
+	 * sees it before DAT1 toggle.
+	 */
+	if (atomic_read(&target_suspended) && atomic_read(&rtpm_suspend))
+		atomic_set(&sdio_ctxt->oob_wake_irq, 1);
 
 	queue_work(sdio_ctxt->qcn_sdio_gpio_irq_wq, &sdio_ctxt->qcn_sdio_gpio_irq_w);
 	return IRQ_HANDLED;
@@ -1031,6 +1218,29 @@ static int qcn_sdio_recv_buff(u32 cid, void *buff, size_t len)
 	return ret;
 }
 
+static void qcn_sdio_record_rw_history(struct qcn_sdio_rw_info *rw_req,
+					struct sdio_al_xfer_result *result)
+{
+	struct qcn_sdio_rw_history_entry *entry;
+
+	spin_lock_bh(&sdio_ctxt->lock_history);
+	entry = &sdio_ctxt->rw_history[sdio_ctxt->rw_history_idx];
+	entry->valid = true;
+	entry->cid = rw_req->cid;
+	entry->dir = rw_req->dir;
+	entry->len = rw_req->len;
+	entry->xfer_status = result ? result->xfer_status : 0;
+	entry->ts_irq = rw_req->ts_irq;
+	entry->ts_queued = rw_req->ts_queued;
+	entry->ts_dequeued = rw_req->ts_dequeued;
+	entry->ts_xfer_done = rw_req->ts_xfer_done;
+	entry->ts_comp_queued = rw_req->ts_comp_queued;
+	entry->ts_comp_done = rw_req->ts_comp_done;
+	sdio_ctxt->rw_history_idx =
+		(sdio_ctxt->rw_history_idx + 1) % QCN_SDIO_RW_HISTORY_MAX;
+	spin_unlock_bh(&sdio_ctxt->lock_history);
+}
+
 static void qcn_sdio_process_rw_req(struct qcn_sdio_rw_info *rw_req,
 				    struct sdio_al_xfer_result *result)
 {
@@ -1058,6 +1268,7 @@ static void qcn_sdio_process_rw_req(struct qcn_sdio_rw_info *rw_req,
 free_rw_req:
 	if (sdio_ctxt->ch[rw_req->cid])
 		atomic_set(&sdio_ctxt->ch_status[rw_req->cid], 0);
+	qcn_sdio_record_rw_history(rw_req, result);
 	qcn_sdio_free_rw_req(rw_req);
 	atomic_dec(&sdio_ctxt->wait_list_count);
 }
@@ -1079,16 +1290,19 @@ static void qcn_sdio_drain_rw_req(void)
 						struct qcn_sdio_rw_info, list);
 		list_del(&rw_req->list);
 		spin_unlock_bh(&sdio_ctxt->lock_wait_q);
+		rw_req->ts_dequeued = qcn_sdio_get_timestamp();
 
 		if (rw_req->dir == SDIO_AL_RX) {
 			ret = qcn_sdio_recv_buff(rw_req->cid, rw_req->buf,
 								rw_req->len);
+			rw_req->ts_xfer_done = qcn_sdio_get_timestamp();
 			if (rx_dump)
 				HEX_DUMP("ASYNC_RECV: ", rw_req->buf,
 								rw_req->len);
 		} else if (rw_req->dir == SDIO_AL_TX) {
 			ret = qcn_sdio_send_buff(rw_req->cid, rw_req->buf,
 								rw_req->len);
+			rw_req->ts_xfer_done = qcn_sdio_get_timestamp();
 			if (tx_dump)
 				HEX_DUMP("ASYNC_SEND: ", rw_req->buf,
 								rw_req->len);
@@ -1105,6 +1319,7 @@ static void qcn_sdio_drain_rw_req(void)
 		}
 		rw_comp->result = result;
 		rw_comp->rw_req = rw_req;
+		rw_req->ts_comp_queued = qcn_sdio_get_timestamp();
 
 		qcn_sdio_add_rw_comp_req(rw_comp);
 		up(&sdio_ctxt->sem_rw_comp_thread);
@@ -1136,6 +1351,7 @@ static void qcn_sdio_process_rw_comp(void)
 					   struct qcn_sdio_rw_comp_info, list);
 		list_del(&rw_comp->list);
 		spin_unlock_bh(&sdio_ctxt->lock_comp_q);
+		rw_comp->rw_req->ts_comp_done = qcn_sdio_get_timestamp();
 
 		qcn_sdio_process_rw_req(rw_comp->rw_req, &rw_comp->result);
 		kfree(rw_comp);
@@ -1182,6 +1398,7 @@ static int qcn_sdio_wake_gpio_init(struct platform_device *pdev)
 		qcn_pr_err("Failed to request gpio wake IRQ, err = %d\n", ret);
 		goto free_gpio;
 	}
+	atomic_set(&oob_irq_enabled, 1);
 
 	ret = enable_irq_wake(sdio_gpio_info->wake_irq);
 	if (ret) {
@@ -1213,6 +1430,21 @@ static void qcn_sdio_wake_gpio_deinit(void)
 	sdio_gpio_info = NULL;
 }
 
+static void qcn_sdio_pm_runtime_init(struct sdio_func *func)
+{
+	pm_runtime_get_sync(&func->dev);
+	pm_runtime_forbid(&func->dev);
+	pm_runtime_set_active(&func->dev);
+	pm_runtime_enable(&func->dev);
+}
+
+static void qcn_sdio_pm_runtime_deinit(struct sdio_func *func)
+{
+	pm_runtime_disable(&func->dev);
+	pm_runtime_allow(&func->dev);
+	pm_runtime_put_sync(&func->dev);
+}
+
 static
 int qcn_sdio_probe(struct sdio_func *func, const struct sdio_device_id *id)
 {
@@ -1241,6 +1473,7 @@ int qcn_sdio_probe(struct sdio_func *func, const struct sdio_device_id *id)
 	spin_lock_init(&sdio_ctxt->lock_free_q);
 	spin_lock_init(&sdio_ctxt->lock_wait_q);
 	spin_lock_init(&sdio_ctxt->lock_comp_q);
+	spin_lock_init(&sdio_ctxt->lock_history);
 	spin_lock_init(&async_lock);
 	INIT_WORK(&sdio_ctxt->qcn_sdio_gpio_irq_w, qcn_sdio_gpio_irq_work_handler);
 	sema_init(&sdio_ctxt->sem_rw_thread, 0);
@@ -1299,6 +1532,7 @@ int qcn_sdio_probe(struct sdio_func *func, const struct sdio_device_id *id)
 	}
 
 	current_host = func->card->host;
+	qcn_sdio_pm_runtime_init(func);
 	init_completion(&meson_suspend_allowed);
 	init_completion(&meson_resume_complete);
 
@@ -1315,6 +1549,9 @@ int qcn_sdio_probe(struct sdio_func *func, const struct sdio_device_id *id)
 		mutex_lock(&lock);
 	}
 	mutex_unlock(&lock);
+
+	qcn_sdio_debugfs_create();
+
 	return 0;
 err:
 	kfree(sdio_ctxt);
@@ -1377,6 +1614,8 @@ static void qcn_sdio_remove(struct sdio_func *func)
 	}
 	mutex_unlock(&lock);
 
+	qcn_sdio_pm_runtime_deinit(func);
+	qcn_sdio_debugfs_destroy();
 	kfree(sdio_ctxt);
 	sdio_ctxt = NULL;
 //	mmc_retune_enable(current_host);
@@ -1390,8 +1629,6 @@ static const struct sdio_device_id qcn_sdio_devices[] = {
 };
 
 MODULE_DEVICE_TABLE(sdio, qcn_sdio_devices);
-
-
 
 static const struct dev_pm_ops qcn_sdio_pm_ops = {
 	SET_SYSTEM_SLEEP_PM_OPS(qcn_sdio_suspend, qcn_sdio_resume)
@@ -1692,6 +1929,13 @@ int sdio_al_queue_transfer_async(struct sdio_al_channel_handle *handle,
 	rw_req->buf = buf;
 	rw_req->len = len;
 	rw_req->ctxt = ctxt;
+	if (dir == SDIO_AL_TX && sdio_ctxt->ch[cid])
+		sdio_ctxt->ch[cid]->ts_irq_tx = qcn_sdio_get_timestamp();
+	rw_req->ts_irq = sdio_ctxt->ch[cid] ?
+		(dir == SDIO_AL_TX ? sdio_ctxt->ch[cid]->ts_irq_tx :
+				      sdio_ctxt->ch[cid]->ts_irq_rx) :
+		qcn_sdio_get_timestamp();
+	rw_req->ts_queued = qcn_sdio_get_timestamp();
 
 	if (dir == SDIO_AL_RX)
 		spin_lock(&async_lock);
@@ -1782,6 +2026,11 @@ int sdio_al_meta_transfer(struct sdio_al_channel_handle *handle,
 					(event >= QCN_SDIO_META_START_CH1)) {
 			return -EINVAL;
 		}
+		if (sdio_ctxt->curr_sw_mode == QCN_SDIO_SW_MROM) {
+			qcn_pr_err("Received TTY event in MROM mode mdata 0x%x",
+				    data);
+			return -EINVAL;
+		}
 	} else if (cid == QCN_SDIO_CH_1) {
 		if ((event < QCN_SDIO_META_START_CH1) &&
 					(event >= QCN_SDIO_META_START_CH2)) {
@@ -1822,7 +2071,6 @@ EXPORT_SYMBOL(qcn_sdio_card_release);
 int qcn_sdio_card_claim(void)
 {
 	int ret = 0;
-	int retry_cnt = SDIO_RESET_RETRY_CNT;
 	unsigned int event = 0;
 	unsigned int mdata = 0;
 	struct sdio_al_channel_handle *ch_handle = NULL;
@@ -1834,22 +2082,9 @@ int qcn_sdio_card_claim(void)
 
 	htc_ready = 0;
 	sdio_claim_host(sdio_ctxt->func);
-	while (retry_cnt--) {
-		ret = mmc_hw_reset(sdio_ctxt->func->card);
-		if (!ret)
-			break;
-
-		if (ret != -ETIMEDOUT) {
-			qcn_pr_info("SDIO reset failed, err=%d\n", ret);
-			break;
-		}
-
-		qcn_pr_info("SDIO reset timed out, retry left %d\n", retry_cnt);
-		msleep(20);
-	}
-
+	ret = mmc_hw_reset(sdio_ctxt->func->card);
 	if (ret) {
-		qcn_pr_err("SDIO reset card error %d\n", ret);
+		qcn_pr_err("Error:%d SDIO reset card\n", ret);
 		sdio_release_host(sdio_ctxt->func);
 		return ret;
 	}
@@ -1935,6 +2170,125 @@ static ssize_t qcn_card_state(struct device *dev,
 	return count;
 }
 static DEVICE_ATTR(card_state, 0220, NULL, qcn_card_state);
+
+static void qcn_sdio_seq_print_ts(struct seq_file *s, const char *name,
+				   u64 ts)
+{
+	if (ts == 0)
+		seq_printf(s, "%s=- ", name);
+	else
+		seq_printf(s, "%s=%llu ", name, ts);
+}
+
+static int qcn_sdio_debugfs_show(struct seq_file *s, void *data)
+{
+	struct qcn_sdio_rw_info *rw_req = NULL;
+	struct qcn_sdio_rw_comp_info *rw_comp = NULL;
+	int cid;
+	u32 i;
+
+	seq_puts(s, "=== ch_info: last IRQ timestamp per channel/direction ===\n");
+	mutex_lock(&lock);
+	for (cid = 0; cid < QCN_SDIO_CH_MAX; cid++) {
+		if (!sdio_ctxt->ch[cid])
+			continue;
+		seq_printf(s, "cid=%d crq_len=%u ", cid,
+			   sdio_ctxt->ch[cid]->crq_len);
+		qcn_sdio_seq_print_ts(s, "ts_irq_rx", sdio_ctxt->ch[cid]->ts_irq_rx);
+		qcn_sdio_seq_print_ts(s, "ts_irq_tx", sdio_ctxt->ch[cid]->ts_irq_tx);
+		seq_puts(s, "\n");
+	}
+	mutex_unlock(&lock);
+
+	seq_puts(s, "\n=== rw_wait_q: requests awaiting rw thread ===\n");
+	spin_lock_bh(&sdio_ctxt->lock_wait_q);
+	list_for_each_entry(rw_req, &sdio_ctxt->rw_wait_q, list) {
+		seq_printf(s, "cid=%u dir=%d len=%zu ", rw_req->cid,
+			   rw_req->dir, rw_req->len);
+		qcn_sdio_seq_print_ts(s, "ts_irq", rw_req->ts_irq);
+		qcn_sdio_seq_print_ts(s, "ts_queued", rw_req->ts_queued);
+		qcn_sdio_seq_print_ts(s, "ts_dequeued", rw_req->ts_dequeued);
+		qcn_sdio_seq_print_ts(s, "ts_xfer_done", rw_req->ts_xfer_done);
+		qcn_sdio_seq_print_ts(s, "ts_comp_queued", rw_req->ts_comp_queued);
+		qcn_sdio_seq_print_ts(s, "ts_comp_done", rw_req->ts_comp_done);
+		seq_puts(s, "\n");
+	}
+	spin_unlock_bh(&sdio_ctxt->lock_wait_q);
+
+	seq_puts(s, "\n=== rw_comp_q: requests awaiting comp thread dispatch ===\n");
+	spin_lock_bh(&sdio_ctxt->lock_comp_q);
+	list_for_each_entry(rw_comp, &sdio_ctxt->rw_comp_q, list) {
+		rw_req = rw_comp->rw_req;
+		seq_printf(s, "cid=%u dir=%d len=%zu xfer_status=%d ", rw_req->cid,
+			   rw_req->dir, rw_req->len, rw_comp->result.xfer_status);
+		qcn_sdio_seq_print_ts(s, "ts_irq", rw_req->ts_irq);
+		qcn_sdio_seq_print_ts(s, "ts_queued", rw_req->ts_queued);
+		qcn_sdio_seq_print_ts(s, "ts_dequeued", rw_req->ts_dequeued);
+		qcn_sdio_seq_print_ts(s, "ts_xfer_done", rw_req->ts_xfer_done);
+		qcn_sdio_seq_print_ts(s, "ts_comp_queued", rw_req->ts_comp_queued);
+		qcn_sdio_seq_print_ts(s, "ts_comp_done", rw_req->ts_comp_done);
+		seq_puts(s, "\n");
+	}
+	spin_unlock_bh(&sdio_ctxt->lock_comp_q);
+
+	seq_puts(s, "\n=== rw_history: last completed requests (newest first) ===\n");
+	spin_lock_bh(&sdio_ctxt->lock_history);
+	for (i = 0; i < QCN_SDIO_RW_HISTORY_MAX; i++) {
+		u32 idx = (sdio_ctxt->rw_history_idx + QCN_SDIO_RW_HISTORY_MAX
+			   - 1 - i) % QCN_SDIO_RW_HISTORY_MAX;
+		struct qcn_sdio_rw_history_entry *entry =
+			&sdio_ctxt->rw_history[idx];
+
+		if (!entry->valid)
+			continue;
+
+		seq_printf(s, "cid=%u dir=%d len=%zu xfer_status=%d ",
+			   entry->cid, entry->dir, entry->len,
+			   entry->xfer_status);
+		qcn_sdio_seq_print_ts(s, "ts_irq", entry->ts_irq);
+		qcn_sdio_seq_print_ts(s, "ts_queued", entry->ts_queued);
+		qcn_sdio_seq_print_ts(s, "ts_dequeued", entry->ts_dequeued);
+		qcn_sdio_seq_print_ts(s, "ts_xfer_done", entry->ts_xfer_done);
+		qcn_sdio_seq_print_ts(s, "ts_comp_queued", entry->ts_comp_queued);
+		qcn_sdio_seq_print_ts(s, "ts_comp_done", entry->ts_comp_done);
+		seq_puts(s, "\n");
+	}
+	spin_unlock_bh(&sdio_ctxt->lock_history);
+
+	return 0;
+}
+
+static int qcn_sdio_debugfs_open(struct inode *inode, struct file *file)
+{
+	return single_open(file, qcn_sdio_debugfs_show, inode->i_private);
+}
+
+static const struct file_operations qcn_sdio_debugfs_fops = {
+	.owner = THIS_MODULE,
+	.open = qcn_sdio_debugfs_open,
+	.read = seq_read,
+	.llseek = seq_lseek,
+	.release = single_release,
+};
+
+static void qcn_sdio_debugfs_create(void)
+{
+	sdio_ctxt->debugfs_dir = debugfs_create_dir("qcn_sdio", NULL);
+	if (IS_ERR_OR_NULL(sdio_ctxt->debugfs_dir)) {
+		qcn_pr_err("Failed to create qcn_sdio debugfs dir\n");
+		sdio_ctxt->debugfs_dir = NULL;
+		return;
+	}
+
+	debugfs_create_file("rw_timestamps", 0444, sdio_ctxt->debugfs_dir,
+			     NULL, &qcn_sdio_debugfs_fops);
+}
+
+static void qcn_sdio_debugfs_destroy(void)
+{
+	debugfs_remove_recursive(sdio_ctxt->debugfs_dir);
+	sdio_ctxt->debugfs_dir = NULL;
+}
 
 static int qcn_create_sysfs(struct device *dev)
 {

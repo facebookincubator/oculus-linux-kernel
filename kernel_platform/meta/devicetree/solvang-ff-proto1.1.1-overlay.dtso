@@ -6,8 +6,8 @@
 /dts-v1/;
 /plugin/;
 
-#include "redacted_a-overlay-common-pmw-v2.dtsi"
-#include "display/redacted_a-redacted_a2000-panel-overlay.dtsi"
+#include "solvang-common-overlay.dtsi"   
+#include "display/solvang-redacted_a2000-panel-overlay.dtsi"
 / {
         model = "Meta Solvang FF/P1.1.1";
         compatible = "qcom,vienna-wdp", "qcom,vienna", "qcom,wdp";
@@ -15,11 +15,28 @@
         qcom,oem-id = <0x42>;
 };
 
-&adsp_pas {
-        firmware-name = "adsp.mdt", "adsp_dtb.mdt", "lpai_wm_edbv0_1.mdt", "lpai_am_p1.mdt";
-};
-
 &android_props {
   product.hardware.sku = "Solvang FF P1.1.1";
   hw.deviceid = "P1_FF";
+};
+
+/*
+ * Solvang PMB power benches are built on this board revision. The measurement
+ * board feeds VSYS directly and USB VBUS is not routed to the charger's
+ * detect input, so battery_charger never reports a cable even though USB
+ * data is physically connected. With dr_mode = "otg" dwc3 waits on a VBUS
+ * extcon event that never arrives, the gadget never attaches, and the unit
+ * is invisible to both adb and fastboot after a flash.
+ *
+ * Override back to peripheral-only for this revision so the gadget comes up
+ * unconditionally. Other revisions select different oem-ids and are not
+ * affected, and the Redacted_a/EDB overlays never include
+ * solvang-common-overlay.dtsi at all.
+ */
+&usb0 {
+	/delete-property/ extcon;
+
+	dwc3@a600000 {
+		dr_mode = "peripheral";
+	};
 };

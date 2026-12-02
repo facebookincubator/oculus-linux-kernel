@@ -110,6 +110,7 @@
 #include "wifi_pos_api.h"
 #include "wlan_hdd_spectralscan.h"
 #include "wlan_ipa_ucfg_api.h"
+#include <wlan_mlme_main.h>
 #include <wlan_cfg80211_mc_cp_stats.h>
 #include <wlan_cp_stats_mc_ucfg_api.h>
 #include "wlan_tdls_cfg_api.h"
@@ -523,8 +524,7 @@ static const u32 hdd_ap_akm_suites[] = {
 /* This structure contain information what akm suits are
  * supported for each mode
  */
-static const struct wiphy_iftype_akm_suites
-	wlan_hdd_akm_suites[] = {
+static struct wiphy_iftype_akm_suites wlan_hdd_akm_suites[] = {
 	{
 		.iftypes_mask = BIT(NL80211_IFTYPE_STATION) |
 				BIT(NL80211_IFTYPE_P2P_CLIENT),
@@ -9047,6 +9047,12 @@ static int hdd_config_scan_default_ies(struct hdd_adapter *adapter,
 	if (!wlan_is_ie_valid(scan_ie, scan_ie_len)) {
 		hdd_err("Invalid default scan IEs");
 		return -EINVAL;
+	}
+
+	wlan_hdd_strip_mbo_ie(scan_ie, &scan_ie_len);
+	if (!scan_ie_len) {
+		hdd_debug("Nothing left to save after stripping MBO IE");
+		return 0;
 	}
 
 	if (wlan_hdd_save_default_scan_ies(hdd_ctx, adapter,
@@ -19711,6 +19717,8 @@ static void wlan_hdd_update_iface_combination(struct hdd_context *hdd_ctx,
 					 wiphy->iface_combinations);
 }
 
+#define HDD_STA_AKM_SUITES_IDX 0
+
 /*
  * In this function, wiphy structure is updated after QDF
  * initialization. In wlan_hdd_cfg80211_init, only the
@@ -19727,6 +19735,8 @@ void wlan_hdd_update_wiphy(struct hdd_context *hdd_ctx)
 	uint8_t allow_mcc_go_diff_bi = 0, enable_mcc = 0;
 	bool is_bigtk_supported;
 	bool is_ocv_supported;
+	static uint32_t sta_akm_suites[QDF_ARRAY_SIZE(hdd_sta_akm_suites)];
+	uint32_t n_suites;
 
 	if (!wiphy) {
 		hdd_err("Invalid wiphy");
@@ -19792,6 +19802,13 @@ void wlan_hdd_update_wiphy(struct hdd_context *hdd_ctx)
 	wlan_hdd_set_32bytes_kck_support(wiphy);
 	wlan_hdd_set_nan_secure_mode(wiphy);
 	wlan_wifi_pos_cfg80211_set_wiphy_ext_feature(wiphy, hdd_ctx->psoc);
+
+	n_suites = wlan_mlme_filter_akm_suites(hdd_ctx->psoc,
+					       hdd_sta_akm_suites,
+					       QDF_ARRAY_SIZE(hdd_sta_akm_suites),
+					       sta_akm_suites);
+	wlan_hdd_akm_suites[HDD_STA_AKM_SUITES_IDX].akm_suites = sta_akm_suites;
+	wlan_hdd_akm_suites[HDD_STA_AKM_SUITES_IDX].n_akm_suites = n_suites;
 }
 
 /**

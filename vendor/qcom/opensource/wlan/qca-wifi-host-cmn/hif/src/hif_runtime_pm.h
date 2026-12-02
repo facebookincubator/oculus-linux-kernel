@@ -61,6 +61,9 @@ struct hif_pm_runtime_htc_stats {
 	uint32_t rtpm_put_htc_kick_queues;
 	uint32_t rtpm_get_htt_fetch_pkts;
 	uint32_t rtpm_put_htt_fetch_pkts;
+	uint32_t rtpm_put_htc_flush;
+	uint32_t rtpm_put_htc_bundle;
+	uint32_t rtpm_put_htc_tx_completion;
 };
 
 /* Debugging stats for Runtime PM */

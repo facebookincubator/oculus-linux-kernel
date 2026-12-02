@@ -38,7 +38,7 @@ endif
 
 ifeq ($(ENABLE_AUDIO_LEGACY_TECHPACK),true)
 include $(call all-subdir-makefiles)
-LOCAL_PATH := vendor/qcom/opensource/audio-kernel
+LOCAL_PATH := $(BOARD_OPENSOURCE_DIR)/audio-kernel
 endif
 
 # Build/Package only in case of supported target
@@ -48,7 +48,7 @@ ifeq ($(call is-board-platform-in-list,taro kalama bengal pineapple sun holi bla
 ifneq ($(findstring vendor,$(LOCAL_PATH)),)
 
 ifneq ($(findstring opensource,$(LOCAL_PATH)),)
-	AUDIO_BLD_DIR := $(abspath .)/vendor/qcom/opensource/audio-kernel
+	AUDIO_BLD_DIR := $(abspath .)/$(BOARD_OPENSOURCE_DIR)/audio-kernel
 endif # opensource
 
 include $(AUDIO_BLD_DIR)/EnableBazel.mk

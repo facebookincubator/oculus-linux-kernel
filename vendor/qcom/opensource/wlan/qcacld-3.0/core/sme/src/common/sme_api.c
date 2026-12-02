@@ -3782,6 +3782,24 @@ QDF_STATUS sme_get_link_status(mac_handle_t mac_handle,
 	return status;
 }
 
+#ifdef LE_PLATFORM
+static QDF_STATUS
+sme_start_ind_check(struct csr_roam_session *session)
+{
+        if (session->dhcp_done) {
+                sme_debug("dhcp done, no need to protect");
+                return QDF_STATUS_E_FAILURE;
+        }
+        return QDF_STATUS_SUCCESS;
+}
+#else
+static QDF_STATUS
+sme_start_ind_check(struct csr_roam_session *session)
+{
+        return QDF_STATUS_SUCCESS;
+}
+#endif
+
 /*
  * sme_generic_change_country_code() -
  * Change Country code from upperlayer during WLAN driver operation.
@@ -3869,6 +3887,13 @@ QDF_STATUS sme_dhcp_start_ind(mac_handle_t mac_handle,
 			sme_release_global_lock(&mac->sme);
 			return QDF_STATUS_E_FAILURE;
 		}
+
+		/*If DHCP is completed, no need to protect*/
+		if (QDF_STATUS_SUCCESS != sme_start_ind_check(pSession)) {
+			sme_release_global_lock(&mac->sme);
+			return QDF_STATUS_E_FAILURE;
+		}
+
 		pSession->dhcp_done = false;
 
 		pMsg = qdf_mem_malloc(sizeof(tAniDHCPInd));

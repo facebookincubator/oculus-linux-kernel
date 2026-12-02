@@ -85,6 +85,15 @@ static int cnss_stats_show_state(struct seq_file *s,
 		case CNSS_SSR_DUMP_IN_PROGRESS:
 			seq_puts(s, "SSR DUMP IN PROGRESS");
 			continue;
+		case CNSS_POWER_OFF:
+			seq_puts(s, "POWER OFF");
+			continue;
+		case CNSS_DRIVER_FW_SSR_IN_PROGRESS:
+			seq_puts(s, "FW SSR IN PROGRESS");
+			continue;
+		case CNSS_DRIVER_SMC_SSR_IN_PROGRESS:
+			seq_puts(s, "SMC SSR IN PROGRESS");
+			continue;
 		}
 
 		seq_printf(s, "UNKNOWN-%d", i);

@@ -54,8 +54,8 @@
 		qcom,platform-supply-entry@0 {
 			reg = <0>;
 			qcom,supply-name = "cx";
-			qcom,supply-min-voltage = <480>;
-			qcom,supply-max-voltage = <480>;
+			qcom,supply-min-voltage = <RPMH_REGULATOR_LEVEL_RETENTION>;
+			qcom,supply-max-voltage = <RPMH_REGULATOR_LEVEL_TURBO_L1>;
 			qcom,supply-enable-load = <0>;
 			qcom,supply-disable-load = <0>;
 		};
@@ -63,8 +63,8 @@
 		qcom,platform-supply-entry@1 {
 			reg = <1>;
 			qcom,supply-name = "mx";
-			qcom,supply-min-voltage = <384>;
-			qcom,supply-max-voltage = <384>;
+			qcom,supply-min-voltage = <RPMH_REGULATOR_LEVEL_RETENTION>;
+			qcom,supply-max-voltage = <RPMH_REGULATOR_LEVEL_TURBO_L1>;
 			qcom,supply-enable-load = <0>;
 			qcom,supply-disable-load = <0>;
 		};

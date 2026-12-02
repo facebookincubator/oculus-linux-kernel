@@ -50,18 +50,11 @@ DECLARE_PER_CPU(unsigned long, gov_last_util);
 /* Migration margins */
 unsigned int sched_capacity_margin_up[ANDROID_CGROUPS][MAX_CLUSTERS] = {
 			/* ~5% margin */
-			{[0 ... MAX_CLUSTERS-1] = 1078},
-			{[0 ... MAX_CLUSTERS-1] = 1078},
-			{[0 ... MAX_CLUSTERS-1] = 1078},
-			{[0 ... MAX_CLUSTERS-1] = 1078}
-
+			[0 ... ANDROID_CGROUPS-1] = {[0 ... MAX_CLUSTERS-1] = 1078}
 };
 unsigned int sched_capacity_margin_down[ANDROID_CGROUPS][MAX_CLUSTERS] = {
 			/* ~15% margin */
-			{[0 ... MAX_CLUSTERS-1] = 1205},
-			{[0 ... MAX_CLUSTERS-1] = 1205},
-			{[0 ... MAX_CLUSTERS-1] = 1205},
-			{[0 ... MAX_CLUSTERS-1] = 1205}
+			[0 ... ANDROID_CGROUPS-1] = {[0 ... MAX_CLUSTERS-1] = 1205}
 };
 
 static inline bool

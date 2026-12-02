@@ -646,10 +646,23 @@ int qti_client_write(int id, char *buf, size_t count)
 		qlog(qsb, "MDATA: %x\n", mdata);
 		qsb->mdata_count++;
 
-		wait_event(qsb->wait_q, qsb->tx_ready ||
-					atomic_read(&qsb->is_client_closing));
+		ret = wait_event_timeout(qsb->wait_q, qsb->tx_ready ||
+					 atomic_read(&qsb->is_client_closing),
+					 msecs_to_jiffies(2000));
 		if (atomic_read(&qsb->is_client_closing)) {
+			to_console = 1;
+			qlog(qsb, "%s: client closed \n", qsb->name);
+			to_console = 0;
 			ret = -ENODEV;
+			goto out;
+		}
+
+		if (!ret) {
+			to_console = 1;
+			qlog(qsb, "%s: MDTA: 0x%x TX ready event timed out \n",
+			     qsb->name, mdata);
+			to_console = 0;
+			ret = -ETIMEDOUT;
 			goto out;
 		}
 
@@ -817,8 +830,6 @@ static int qti_client_probe(struct sdio_al_client_handle *client_handle)
 							client_handle->id);
 		goto err;
 	}
-
-	qti_client_debug_init(client_handle->id);
 
 	qsb = qsbdev[client_handle->id];
 
@@ -1048,6 +1059,8 @@ static int qti_bridge_probe(struct platform_device *pdev)
 			qsbdev[client_handle->id]->id, client_handle->id);
 		goto client_reg_error;
 	}
+
+	qti_client_debug_init(client_handle->id);
 
 	qsbdev[client_handle->id]->client_handle = client_handle;
 

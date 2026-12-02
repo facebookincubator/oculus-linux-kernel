@@ -8,6 +8,39 @@ referred to as "remote".
 SDL consists of one controller and one peripheral processor. As of now, this
 driver only supports operating in controller mode.
 
+Wake attribution is reported at
+`/sys/kernel/<devname>/sdl_wake_stats`. A request-ready interrupt received
+while the AP is suspended starts a wake episode. The first valid inbound SDL
+packet completes attribution. The first non-empty transport payload owns the
+wake; other sessions in that packet are coalesced, and non-owner traffic in
+later packets is piggyback traffic. CRC failures leave attribution pending so
+a valid retry can own the wake. If the AP successfully suspends again before
+attribution completes, the driver closes the unfinished episode as
+unattributed with an attribution error and releases its physical-wake hold.
+
+The driver registers two instance-level kernel wakeup sources in addition to
+the existing per-session sources. `<devname>_activity` protects ordinary SDL
+transport work and can abort a suspend attempt; its wakeup_count does not mean
+that SDL resumed a sleeping AP. `<devname>_wake` is held only for a
+request-ready interrupt received after SDL completed suspend. The per-session
+sources retain their existing RX-processing PM behavior; they are not causal
+wake attribution. Confirm a real SDL wake with both the counters below and the
+matching `SDL_WAKE_IRQ` and `SDL_WAKE_OWNER` kernel messages.
+
+The existing `sdl_session_info` file reports per-session transport open state
+and RX/TX packet and byte totals. Existing consumers rely on that schema, so
+wake attribution does not change it. The separate, versioned `sdl_wake_stats`
+file reports global causal wake episodes and their session ownership.
+
+The read-only file uses this versioned format:
+
+    version 1
+    physical_wakes attributed_wakes control_wakes unattributed_wakes attribution_errors pending
+    <values>
+
+    name causal_wakes coalesced_wakes owner_bytes coalesced_bytes piggyback_fragments piggyback_bytes last_wake_id
+    <one row per session>
+
 The device tree node for an sdl_ipc instance must be a child node of a spi
 controller node. See the kernel's spi-controller.yaml for more general
 documentation of SPI controller child nodes.

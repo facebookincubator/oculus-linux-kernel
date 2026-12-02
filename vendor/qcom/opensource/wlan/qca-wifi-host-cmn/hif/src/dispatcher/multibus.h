@@ -24,6 +24,7 @@
 #include "qdf_status.h"
 #include "hif_debug.h"
 #include "hif_exec.h"
+#include "hif_runtime_pm.h"
 
 struct hif_softc;
 struct hif_exec_context;

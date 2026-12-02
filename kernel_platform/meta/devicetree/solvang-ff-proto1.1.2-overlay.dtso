@@ -6,8 +6,8 @@
 /dts-v1/;
 /plugin/;
 
-#include "redacted_a-overlay-common-pmw-v2.dtsi"
-#include "display/redacted_a-redacted_a2000-panel-overlay.dtsi"
+#include "solvang-common-overlay.dtsi" 
+#include "display/solvang-redacted_a2000-panel-overlay.dtsi"
 
 
 / {
@@ -15,10 +15,6 @@
         compatible = "qcom,vienna-wdp", "qcom,vienna", "qcom,wdp";
         qcom,board-id = <0x10024 0x0>;
         qcom,oem-id = <0x43>;
-};
-
-&adsp_pas {
-        firmware-name = "adsp.mdt", "adsp_dtb.mdt", "lpai_wm_edbv0_1.mdt", "lpai_am_p1.mdt";
 };
 
 &android_props {

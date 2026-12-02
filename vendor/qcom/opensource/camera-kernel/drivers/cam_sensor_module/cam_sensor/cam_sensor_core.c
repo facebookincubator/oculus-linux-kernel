@@ -70,7 +70,7 @@ static DEFINE_SPINLOCK(g_cam_sensor_temp_lock);
 #define CAM_SENSOR_TEMP_RAW_INVALID 0x7F
 
 /* Power-on value of the temperature_reg_enable gate: 0 off, 1 on. */
-#define CAM_SENSOR_TEMP_ENABLE_DEFAULT 0
+#define CAM_SENSOR_TEMP_ENABLE_DEFAULT 1
 
 /*
  * Master gate behind the temperature_reg_enable sysfs.
@@ -1770,7 +1770,7 @@ int32_t cam_sensor_driver_cmd(struct cam_sensor_ctrl_t *s_ctrl,
 				CAM_ERR(CAM_SENSOR,
 					"Enable CRM SOF freeze timer failed rc: %d",
 					rc);
-				return rc;
+				goto release_mutex;
 			}
 		}
 

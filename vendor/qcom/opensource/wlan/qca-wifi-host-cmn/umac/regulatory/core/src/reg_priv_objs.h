@@ -168,7 +168,8 @@ struct wlan_regulatory_psoc_priv_obj {
 	bool is_host_11d_inited;
 	wlan_scan_requester scan_req_id;
 	uint32_t scan_id;
-	qdf_mc_timer_t timer;
+	qdf_runtime_lock_t runtime_pm_lock;
+  qdf_mc_timer_t timer;
 #endif
 	uint8_t vdev_ids_11d[MAX_STA_VDEV_CNT];
 	bool user_ctry_priority;

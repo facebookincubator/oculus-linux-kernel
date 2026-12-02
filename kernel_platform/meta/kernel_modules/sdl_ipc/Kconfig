@@ -30,3 +30,16 @@ config SDL_IPC_REMOTE_WAKE_SW6100
 endchoice
 
 endif # SDL_IPC_REMOTE_WAKE
+
+config SDL_IPC_PKT_STATS
+	bool "Per-packet timing counters for SDL IPC"
+	help
+	  Account for the time each packet spends in the handshake, the SPI
+	  core, and the driver itself, and report the totals through the
+	  sdl_pkt_stats and rbp_stats sysfs files.
+
+	  The bus is idle between packets, so a logic analyzer shows nothing
+	  there. These counters are the only way to see where that time goes.
+
+	  Every packet pays about a dozen ktime_get_ns() calls, so keep this
+	  off unless you measure the link.

@@ -6,7 +6,7 @@ include $(CLEAR_VARS)
 ifneq ($(findstring vendor,$(LOCAL_PATH)),)
 
 ifneq ($(findstring opensource,$(LOCAL_PATH)),)
-	MSM_HFI_CORE_BLD_DIR := $(TOP)/vendor/qcom/opensource/mm-drivers/hfi_core
+	MSM_HFI_CORE_BLD_DIR := $(TOP)/$(BOARD_OPENSOURCE_DIR)/mm-drivers/hfi_core
 endif # opensource
 
 DLKM_DIR := $(TOP)/device/qcom/common/dlkm

@@ -1,12 +1,20 @@
 /* SPDX-License-Identifier: GPL-2.0-only */
 /*
- * Copyright (c) 2023-2024, Qualcomm Innovation Center, Inc. All rights reserved.
+ * Copyright (c) Qualcomm Technologies, Inc. and/or its subsidiaries.
  */
 
 #ifndef _CAM_CSIPHY_2_3_0_HWREG_H_
 #define _CAM_CSIPHY_2_3_0_HWREG_H_
 
 #include "../cam_csiphy_dev.h"
+
+struct cam_cphy_dphy_status_reg_params_t status_regs_2_3_0 = {
+	.csiphy_3ph_status0_offset = 0x0340,
+	.csiphy_2ph_status0_offset = 0x00C0,
+	.cphy_lane_status = {0x0358, 0x0758, 0x0B58},
+	.csiphy_3ph_status_size = 24,
+	.csiphy_2ph_status_size = 20,
+};
 
 struct csiphy_reg_t csiphy_common_reg_2_3_0[] = {
 	{0x1014, 0x2a, 0x00, CSIPHY_LANE_ENABLE},
@@ -289,7 +297,6 @@ struct csiphy_reg_t csiphy_3ph_v2_3_0_reg[CAM_CSIPHY_MAX_CPHY_LANES][MAX_SETTING
 		{0x02F4, 0x00, 0x00, CSIPHY_DEFAULT_PARAMS},
 		{0x02F8, 0x00, 0x00, CSIPHY_DEFAULT_PARAMS},
 		{0x02FC, 0x00, 0x00, CSIPHY_DEFAULT_PARAMS},
-		{0x02F0, 0xEF, 0xd3, CSIPHY_DEFAULT_PARAMS},
 		{0x0204, 0x00, 0x00, CSIPHY_DEFAULT_PARAMS},
 		{0x02E4, 0x00, 0x00, CSIPHY_DEFAULT_PARAMS},
 		{0x02E8, 0x7F, 0x00, CSIPHY_DEFAULT_PARAMS},
@@ -316,7 +323,6 @@ struct csiphy_reg_t csiphy_3ph_v2_3_0_reg[CAM_CSIPHY_MAX_CPHY_LANES][MAX_SETTING
 		{0x06F4, 0x00, 0x00, CSIPHY_DEFAULT_PARAMS},
 		{0x06F8, 0x00, 0x00, CSIPHY_DEFAULT_PARAMS},
 		{0x06FC, 0x00, 0x00, CSIPHY_DEFAULT_PARAMS},
-		{0x06F0, 0xEF, 0xd3, CSIPHY_DEFAULT_PARAMS},
 		{0x0604, 0x00, 0x00, CSIPHY_DEFAULT_PARAMS},
 		{0x06E4, 0x00, 0x00, CSIPHY_DEFAULT_PARAMS},
 		{0x06E8, 0x7F, 0x00, CSIPHY_DEFAULT_PARAMS},
@@ -343,7 +349,6 @@ struct csiphy_reg_t csiphy_3ph_v2_3_0_reg[CAM_CSIPHY_MAX_CPHY_LANES][MAX_SETTING
 		{0x0AF4, 0x00, 0x00, CSIPHY_DEFAULT_PARAMS},
 		{0x0AF8, 0x00, 0x00, CSIPHY_DEFAULT_PARAMS},
 		{0x0AFC, 0x00, 0x00, CSIPHY_DEFAULT_PARAMS},
-		{0x0AF0, 0xEF, 0xd3, CSIPHY_DEFAULT_PARAMS},
 		{0x0A04, 0x00, 0x00, CSIPHY_DEFAULT_PARAMS},
 		{0x0AE4, 0x00, 0x00, CSIPHY_DEFAULT_PARAMS},
 		{0x0AE8, 0x7F, 0x00, CSIPHY_DEFAULT_PARAMS},
@@ -371,10 +376,14 @@ struct csiphy_reg_parms_t csiphy_v2_3_0 = {
 	.mipi_csiphy_interrupt_status0_addr = 0x1138,
 	.mipi_csiphy_interrupt_clear0_addr = 0x1058,
 	.mipi_csiphy_glbl_irq_cmd_addr = 0x1028,
+	.status_reg_params = &status_regs_2_3_0,
+	.size_offset_betn_lanes = 0x400,
+	.csiphy_interrupt_status_size = ARRAY_SIZE(csiphy_irq_reg_2_3_0),
+	.csiphy_num_common_status_regs = 20,
 	.csiphy_common_array_size = ARRAY_SIZE(csiphy_common_reg_2_3_0),
 	.csiphy_reset_array_size = ARRAY_SIZE(csiphy_reset_reg_2_3_0),
 	.csiphy_2ph_config_array_size = 22,
-	.csiphy_3ph_config_array_size = 25,
+	.csiphy_3ph_config_array_size = 24,
 	.csiphy_2ph_clock_lane = 0x1,
 	.csiphy_2ph_combo_ck_ln = 0x10,
 };
@@ -385,28 +394,31 @@ struct data_rate_settings_t data_rate_delta_table_2_3_0 = {
 		{
 			/* ((500 MSpS) * (10^6) * (2.28 bits/symbol)) rounded value */
 			.bandwidth = 1140000000,
-			.data_rate_reg_array_size = 12,
+			.data_rate_reg_array_size = 14,
 			.per_lane_info = {
 				{
 					.lane_identifier = CPHY_LANE_0,
 					.csiphy_data_rate_regs = {
-					{0x0268, 0xF1, 0x00, CSIPHY_DEFAULT_PARAMS},
-					{0x026C, 0x3F, 0x00, CSIPHY_DEFAULT_PARAMS},
-					{0x0270, 0x00, 0x00, CSIPHY_DEFAULT_PARAMS},
-					{0x0274, 0x00, 0x00, CSIPHY_DEFAULT_PARAMS},
-					{0x0278, 0x5F, 0x00, CSIPHY_DEFAULT_PARAMS},
-					{0x0288, 0x00, 0x00, CSIPHY_DEFAULT_PARAMS},
-					{0x028C, 0x77, 0x00, CSIPHY_DEFAULT_PARAMS},
-					{0x0290, 0x02, 0x00, CSIPHY_DEFAULT_PARAMS},
-					{0x020C, 0x66, 0x00, CSIPHY_SETTLE_CNT_LOWER_BYTE},
-					{0x0208, 0x00, 0x00, CSIPHY_SETTLE_CNT_HIGHER_BYTE},
-					{0x0210, 0x00, 0x00, CSIPHY_DEFAULT_PARAMS},
-					{0x0214, 0x20, 0x00, CSIPHY_DEFAULT_PARAMS},
+						{0x02F0, 0x00, 0x00, CSIPHY_DEFAULT_PARAMS},
+						{0x0268, 0xF1, 0x00, CSIPHY_DEFAULT_PARAMS},
+						{0x026C, 0x3D, 0x00, CSIPHY_DEFAULT_PARAMS},
+						{0x0270, 0x00, 0x00, CSIPHY_DEFAULT_PARAMS},
+						{0x0274, 0x00, 0x00, CSIPHY_DEFAULT_PARAMS},
+						{0x0278, 0x5F, 0x00, CSIPHY_DEFAULT_PARAMS},
+						{0x0288, 0x00, 0x00, CSIPHY_DEFAULT_PARAMS},
+						{0x028C, 0x77, 0x00, CSIPHY_DEFAULT_PARAMS},
+						{0x0290, 0x02, 0x00, CSIPHY_DEFAULT_PARAMS},
+						{0x020C, 0x66, 0x00, CSIPHY_SETTLE_CNT_LOWER_BYTE},
+						{0x0208, 0x00, 0x00, CSIPHY_SETTLE_CNT_HIGHER_BYTE},
+						{0x0210, 0x00, 0x00, CSIPHY_DEFAULT_PARAMS},
+						{0x0214, 0x20, 0x00, CSIPHY_DEFAULT_PARAMS},
+						{0x02F0, 0xEF, 0x00, CSIPHY_DEFAULT_PARAMS},
 					},
 				},
 				{
 					.lane_identifier = CPHY_LANE_1,
 					.csiphy_data_rate_regs = {
+						{0x06F0, 0x00, 0x00, CSIPHY_DEFAULT_PARAMS},
 						{0x0668, 0xF1, 0x00, CSIPHY_DEFAULT_PARAMS},
 						{0x066C, 0x3D, 0x00, CSIPHY_DEFAULT_PARAMS},
 						{0x0670, 0x01, 0x00, CSIPHY_DEFAULT_PARAMS},
@@ -419,11 +431,13 @@ struct data_rate_settings_t data_rate_delta_table_2_3_0 = {
 						{0x0608, 0x00, 0x00, CSIPHY_SETTLE_CNT_HIGHER_BYTE},
 						{0x0610, 0x00, 0x00, CSIPHY_DEFAULT_PARAMS},
 						{0x0614, 0x00, 0x00, CSIPHY_DEFAULT_PARAMS},
+						{0x06F0, 0xEF, 0x00, CSIPHY_DEFAULT_PARAMS},
 					},
 				},
 				{
 					.lane_identifier = CPHY_LANE_2,
 					.csiphy_data_rate_regs = {
+						{0x0AF0, 0x00, 0x00, CSIPHY_DEFAULT_PARAMS},
 						{0x0A68, 0xF1, 0x00, CSIPHY_DEFAULT_PARAMS},
 						{0x0A6C, 0x3D, 0x00, CSIPHY_DEFAULT_PARAMS},
 						{0x0A70, 0x01, 0x00, CSIPHY_DEFAULT_PARAMS},
@@ -436,6 +450,7 @@ struct data_rate_settings_t data_rate_delta_table_2_3_0 = {
 						{0x0A08, 0x00, 0x00, CSIPHY_SETTLE_CNT_HIGHER_BYTE},
 						{0x0A10, 0x00, 0x00, CSIPHY_DEFAULT_PARAMS},
 						{0x0A14, 0x00, 0x00, CSIPHY_DEFAULT_PARAMS},
+						{0x0AF0, 0xEF, 0x00, CSIPHY_DEFAULT_PARAMS},
 					},
 				},
 			},
@@ -443,11 +458,12 @@ struct data_rate_settings_t data_rate_delta_table_2_3_0 = {
 		{
 			/* ((1000 MSpS) * (10^6) * (2.28 bits/symbol)) rounded value */
 			.bandwidth = 2280000000,
-			.data_rate_reg_array_size = 12,
+			.data_rate_reg_array_size = 14,
 			.per_lane_info = {
 				{
 					.lane_identifier = CPHY_LANE_0,
 					.csiphy_data_rate_regs = {
+						{0x02F0, 0x00, 0x00, CSIPHY_DEFAULT_PARAMS},
 						{0x0268, 0xF1, 0x00, CSIPHY_DEFAULT_PARAMS},
 						{0x026C, 0x3F, 0x00, CSIPHY_DEFAULT_PARAMS},
 						{0x0270, 0x00, 0x00, CSIPHY_DEFAULT_PARAMS},
@@ -460,11 +476,13 @@ struct data_rate_settings_t data_rate_delta_table_2_3_0 = {
 						{0x0208, 0x00, 0x00, CSIPHY_SETTLE_CNT_HIGHER_BYTE},
 						{0x0210, 0x00, 0x00, CSIPHY_DEFAULT_PARAMS},
 						{0x0214, 0x09, 0x00, CSIPHY_DEFAULT_PARAMS},
+						{0x02F0, 0xEF, 0x00, CSIPHY_DEFAULT_PARAMS},
 					},
 				},
 				{
 					.lane_identifier = CPHY_LANE_1,
 					.csiphy_data_rate_regs = {
+						{0x06F0, 0x00, 0x00, CSIPHY_DEFAULT_PARAMS},
 						{0x0668, 0xF1, 0x00, CSIPHY_DEFAULT_PARAMS},
 						{0x066C, 0x3F, 0x00, CSIPHY_DEFAULT_PARAMS},
 						{0x0670, 0x00, 0x00, CSIPHY_DEFAULT_PARAMS},
@@ -477,11 +495,13 @@ struct data_rate_settings_t data_rate_delta_table_2_3_0 = {
 						{0x0608, 0x00, 0x00, CSIPHY_SETTLE_CNT_HIGHER_BYTE},
 						{0x0610, 0x00, 0x00, CSIPHY_DEFAULT_PARAMS},
 						{0x0614, 0x09, 0x00, CSIPHY_DEFAULT_PARAMS},
+						{0x06F0, 0xEF, 0x00, CSIPHY_DEFAULT_PARAMS},
 					},
 				},
 				{
 					.lane_identifier = CPHY_LANE_2,
 					.csiphy_data_rate_regs = {
+						{0x0AF0, 0x00, 0x00, CSIPHY_DEFAULT_PARAMS},
 						{0x0A68, 0xF1, 0x00, CSIPHY_DEFAULT_PARAMS},
 						{0x0A6C, 0x3F, 0x00, CSIPHY_DEFAULT_PARAMS},
 						{0x0A70, 0x00, 0x00, CSIPHY_DEFAULT_PARAMS},
@@ -494,6 +514,7 @@ struct data_rate_settings_t data_rate_delta_table_2_3_0 = {
 						{0x0A08, 0x00, 0x00, CSIPHY_SETTLE_CNT_HIGHER_BYTE},
 						{0x0A10, 0x00, 0x00, CSIPHY_DEFAULT_PARAMS},
 						{0x0A14, 0x09, 0x00, CSIPHY_DEFAULT_PARAMS},
+						{0x0AF0, 0xEF, 0x00, CSIPHY_DEFAULT_PARAMS},
 					},
 				},
 			},
@@ -501,11 +522,12 @@ struct data_rate_settings_t data_rate_delta_table_2_3_0 = {
 		{
 			/* ((1.5 GSpS) * (10^9) * (2.28 bits/symbol)) rounded value */
 			.bandwidth = 3420000000,
-			.data_rate_reg_array_size = 12,
+			.data_rate_reg_array_size = 14,
 			.per_lane_info = {
 				{
 					.lane_identifier = CPHY_LANE_0,
 					.csiphy_data_rate_regs = {
+						{0x02F0, 0x00, 0x00, CSIPHY_DEFAULT_PARAMS},
 						{0x0268, 0xF1, 0x00, CSIPHY_DEFAULT_PARAMS},
 						{0x026C, 0x1D, 0x00, CSIPHY_DEFAULT_PARAMS},
 						{0x0270, 0x01, 0x00, CSIPHY_DEFAULT_PARAMS},
@@ -519,14 +541,16 @@ struct data_rate_settings_t data_rate_delta_table_2_3_0 = {
 						{0x0208, 0x00, 0x00, CSIPHY_SETTLE_CNT_HIGHER_BYTE},
 						{0x0210, 0x00, 0x00, CSIPHY_DEFAULT_PARAMS},
 						{0x0214, 0x09, 0x00, CSIPHY_DEFAULT_PARAMS},
+						{0x02F0, 0xEF, 0x00, CSIPHY_DEFAULT_PARAMS},
 					},
 				},
 				{
 					.lane_identifier = CPHY_LANE_1,
 					.csiphy_data_rate_regs = {
+						{0x06F0, 0x00, 0x00, CSIPHY_DEFAULT_PARAMS},
 						{0x0668, 0xF1, 0x00, CSIPHY_DEFAULT_PARAMS},
 						{0x066C, 0x1D, 0x00, CSIPHY_DEFAULT_PARAMS},
-						{0x0670, 0x01, 0x00, CSIPHY_DEFAULT_PARAMS},
+						{0x0670, 0x00, 0x00, CSIPHY_DEFAULT_PARAMS},
 						{0x0674, 0x00, 0x00, CSIPHY_DEFAULT_PARAMS},
 						{0x0678, 0x3F, 0x00, CSIPHY_DEFAULT_PARAMS},
 						{0x0688, 0x00, 0x00, CSIPHY_DEFAULT_PARAMS},
@@ -537,11 +561,13 @@ struct data_rate_settings_t data_rate_delta_table_2_3_0 = {
 						{0x0608, 0x00, 0x00, CSIPHY_SETTLE_CNT_HIGHER_BYTE},
 						{0x0610, 0x00, 0x00, CSIPHY_DEFAULT_PARAMS},
 						{0x0614, 0x09, 0x00, CSIPHY_DEFAULT_PARAMS},
+						{0x06F0, 0xEF, 0x00, CSIPHY_DEFAULT_PARAMS},
 					},
 				},
 				{
 					.lane_identifier = CPHY_LANE_2,
 					.csiphy_data_rate_regs = {
+						{0x0AF0, 0x00, 0x00, CSIPHY_DEFAULT_PARAMS},
 						{0x0A68, 0xF1, 0x00, CSIPHY_DEFAULT_PARAMS},
 						{0x0A6C, 0x1D, 0x00, CSIPHY_DEFAULT_PARAMS},
 						{0x0A70, 0x01, 0x00, CSIPHY_DEFAULT_PARAMS},
@@ -555,7 +581,7 @@ struct data_rate_settings_t data_rate_delta_table_2_3_0 = {
 						{0x0A08, 0x00, 0x00, CSIPHY_SETTLE_CNT_HIGHER_BYTE},
 						{0x0A10, 0x00, 0x00, CSIPHY_DEFAULT_PARAMS},
 						{0x0A14, 0x09, 0x00, CSIPHY_DEFAULT_PARAMS},
-
+						{0x0AF0, 0xEF, 0x00, CSIPHY_DEFAULT_PARAMS},
 					},
 				},
 			},
@@ -563,11 +589,12 @@ struct data_rate_settings_t data_rate_delta_table_2_3_0 = {
 		{
 			/* ((2.0 GSpS) * (10^9) * (2.28 bits/symbol)) rounded value */
 			.bandwidth = 4560000000,
-			.data_rate_reg_array_size = 12,
+			.data_rate_reg_array_size = 14,
 			.per_lane_info = {
 				{
 					.lane_identifier = CPHY_LANE_0,
 					.csiphy_data_rate_regs = {
+						{0x02F0, 0x00, 0x00, CSIPHY_DEFAULT_PARAMS},
 						{0x0268, 0xF1, 0x00, CSIPHY_DEFAULT_PARAMS},
 						{0x026C, 0x1D, 0x00, CSIPHY_DEFAULT_PARAMS},
 						{0x0270, 0x00, 0x00, CSIPHY_DEFAULT_PARAMS},
@@ -581,11 +608,13 @@ struct data_rate_settings_t data_rate_delta_table_2_3_0 = {
 						{0x0208, 0x00, 0x00, CSIPHY_SETTLE_CNT_HIGHER_BYTE},
 						{0x0210, 0x00, 0x00, CSIPHY_DEFAULT_PARAMS},
 						{0x0214, 0x00, 0x00, CSIPHY_DEFAULT_PARAMS},
+						{0x02F0, 0xEF, 0x00, CSIPHY_DEFAULT_PARAMS},
 					},
 				},
 				{
 					.lane_identifier = CPHY_LANE_1,
 					.csiphy_data_rate_regs = {
+						{0x06F0, 0x00, 0x00, CSIPHY_DEFAULT_PARAMS},
 						{0x0668, 0xF1, 0x00, CSIPHY_DEFAULT_PARAMS},
 						{0x066C, 0x1D, 0x00, CSIPHY_DEFAULT_PARAMS},
 						{0x0670, 0x00, 0x00, CSIPHY_DEFAULT_PARAMS},
@@ -599,12 +628,13 @@ struct data_rate_settings_t data_rate_delta_table_2_3_0 = {
 						{0x0608, 0x00, 0x00, CSIPHY_SETTLE_CNT_HIGHER_BYTE},
 						{0x0610, 0x00, 0x00, CSIPHY_DEFAULT_PARAMS},
 						{0x0614, 0x00, 0x00, CSIPHY_DEFAULT_PARAMS},
-
+						{0x06F0, 0xEF, 0x00, CSIPHY_DEFAULT_PARAMS},
 					},
 				},
 				{
 					.lane_identifier = CPHY_LANE_2,
 					.csiphy_data_rate_regs = {
+						{0x0AF0, 0x00, 0x00, CSIPHY_DEFAULT_PARAMS},
 						{0x0A68, 0xF1, 0x00, CSIPHY_DEFAULT_PARAMS},
 						{0x0A6C, 0x1D, 0x00, CSIPHY_DEFAULT_PARAMS},
 						{0x0A70, 0x00, 0x00, CSIPHY_DEFAULT_PARAMS},
@@ -618,7 +648,7 @@ struct data_rate_settings_t data_rate_delta_table_2_3_0 = {
 						{0x0A08, 0x00, 0x00, CSIPHY_SETTLE_CNT_HIGHER_BYTE},
 						{0x0A10, 0x00, 0x00, CSIPHY_DEFAULT_PARAMS},
 						{0x0A14, 0x00, 0x00, CSIPHY_DEFAULT_PARAMS},
-
+						{0x0AF0, 0xEF, 0x00, CSIPHY_DEFAULT_PARAMS},
 					},
 				},
 			},
@@ -626,11 +656,12 @@ struct data_rate_settings_t data_rate_delta_table_2_3_0 = {
 		{
 			/* ((4.5 GSpS) * (10^9) * (2.28 bits/symbol)) rounded value */
 			.bandwidth = 10260000000,
-			.data_rate_reg_array_size = 12,
+			.data_rate_reg_array_size = 14,
 			.per_lane_info = {
 				{
 					.lane_identifier = CPHY_LANE_0,
 					.csiphy_data_rate_regs = {
+						{0x02F0, 0x00, 0x00, CSIPHY_DEFAULT_PARAMS},
 						{0x0268, 0xF1, 0x00, CSIPHY_DEFAULT_PARAMS},
 						{0x026C, 0x3D, 0x00, CSIPHY_DEFAULT_PARAMS},
 						{0x0270, 0x01, 0x00, CSIPHY_DEFAULT_PARAMS},
@@ -643,11 +674,13 @@ struct data_rate_settings_t data_rate_delta_table_2_3_0 = {
 						{0x0208, 0x00, 0x00, CSIPHY_SETTLE_CNT_HIGHER_BYTE},
 						{0x0210, 0x00, 0x00, CSIPHY_DEFAULT_PARAMS},
 						{0x0214, 0x00, 0x00, CSIPHY_DEFAULT_PARAMS},
+						{0x02F0, 0xEF, 0x00, CSIPHY_DEFAULT_PARAMS},
 					},
 				},
 				{
 					.lane_identifier = CPHY_LANE_1,
 					.csiphy_data_rate_regs = {
+						{0x06F0, 0x00, 0x00, CSIPHY_DEFAULT_PARAMS},
 						{0x0668, 0xF1, 0x00, CSIPHY_DEFAULT_PARAMS},
 						{0x066C, 0x3D, 0x00, CSIPHY_DEFAULT_PARAMS},
 						{0x0670, 0x01, 0x00, CSIPHY_DEFAULT_PARAMS},
@@ -660,12 +693,13 @@ struct data_rate_settings_t data_rate_delta_table_2_3_0 = {
 						{0x0608, 0x00, 0x00, CSIPHY_SETTLE_CNT_HIGHER_BYTE},
 						{0x0610, 0x00, 0x00, CSIPHY_DEFAULT_PARAMS},
 						{0x0614, 0x00, 0x00, CSIPHY_DEFAULT_PARAMS},
-
+						{0x06F0, 0xEF, 0x00, CSIPHY_DEFAULT_PARAMS},
 					},
 				},
 				{
 					.lane_identifier = CPHY_LANE_2,
 					.csiphy_data_rate_regs = {
+						{0x0AF0, 0x00, 0x00, CSIPHY_DEFAULT_PARAMS},
 						{0x0A68, 0xF1, 0x00, CSIPHY_DEFAULT_PARAMS},
 						{0x0A6C, 0x3D, 0x00, CSIPHY_DEFAULT_PARAMS},
 						{0x0A70, 0x01, 0x00, CSIPHY_DEFAULT_PARAMS},
@@ -678,6 +712,7 @@ struct data_rate_settings_t data_rate_delta_table_2_3_0 = {
 						{0x0A08, 0x00, 0x00, CSIPHY_SETTLE_CNT_HIGHER_BYTE},
 						{0x0A10, 0x00, 0x00, CSIPHY_DEFAULT_PARAMS},
 						{0x0A14, 0x00, 0x00, CSIPHY_DEFAULT_PARAMS},
+						{0x0AF0, 0xEF, 0x00, CSIPHY_DEFAULT_PARAMS},
 					},
 				},
 			},

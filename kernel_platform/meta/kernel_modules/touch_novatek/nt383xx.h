@@ -108,7 +108,7 @@ extern const uint16_t touch_key_array[TOUCH_KEY_NUM];
  * or wake key, so the display can only be woken from AOD/off via a physical
  * button press.
  */
-#define NVT_IDLE_MODE_EN 0
+#define NVT_IDLE_MODE_EN 1
 #if WAKEUP_GESTURE
 extern const uint16_t gesture_key_array[];
 #endif
@@ -128,6 +128,10 @@ extern const uint16_t gesture_key_array[];
  * cleared to prevent indefinite touch suppression.
  */
 #define NFC_COEX_TIMEOUT_MS 10000
+
+#define NVT_TOUCH_OFFLOAD_DISABLED	0
+#define NVT_TOUCH_OFFLOAD_ENABLED	1
+#define NVT_TOUCH_OFFLOAD_TRANSITIONING	2
 
 struct nvt_ts_data {
 	struct i2c_client *client;
@@ -164,6 +168,7 @@ struct nvt_ts_data {
 	uint8_t *xbuf;
 	struct mutex xbuf_lock;
 	bool irq_enabled;
+	bool bTouchIsAwake;
 	bool idle_mode;
 	bool support_mcu_only_touch;
 	int touch_offload;       /* 0=disabled, 1=enabled, 2=transitioning */
@@ -224,6 +229,7 @@ extern struct nvt_ts_data *ts;
 
 //---extern functions---
 extern void nvt_irq_enable(bool enable);
+extern void nvt_irq_disable_locked(void);
 extern int32_t CTP_I2C_READ(struct i2c_client *client, uint16_t address, uint8_t *buf, uint16_t len);
 extern int32_t CTP_I2C_WRITE(struct i2c_client *client, uint16_t address, uint8_t *buf, uint16_t len);
 extern void nvt_bootloader_reset(void);

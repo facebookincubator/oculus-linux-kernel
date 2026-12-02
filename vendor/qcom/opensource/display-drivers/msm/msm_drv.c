@@ -60,6 +60,7 @@
 #include "msm_mmu.h"
 #include "sde_wb.h"
 #include "sde_dbg.h"
+#include "sde/sde_disp_pwr_sync.h"
 #include "hfi_msm_drv.h"
 
 /*
@@ -2549,8 +2550,16 @@ static int msm_drm_component_dependency_check(struct device *dev)
 
 static int msm_pdev_probe(struct platform_device *pdev)
 {
-	int ret;
+	struct sde_disp_pwr_sync *disp_pwr_sync;
 	struct component_match *match = NULL;
+	struct msm_drm_private *priv;
+	struct drm_device *ddev;
+	int ret;
+
+	disp_pwr_sync = sde_disp_pwr_sync_get(&pdev->dev);
+	if (IS_ERR(disp_pwr_sync))
+		return dev_err_probe(&pdev->dev, PTR_ERR(disp_pwr_sync),
+				"display power synchronization is not ready\n");
 
 	ret = msm_drm_component_dependency_check(&pdev->dev);
 	if (ret)
@@ -2559,6 +2568,10 @@ static int msm_pdev_probe(struct platform_device *pdev)
 	ret = msm_drm_device_init(pdev, &msm_driver);
 	if (ret)
 		return ret;
+
+	ddev = platform_get_drvdata(pdev);
+	priv = ddev->dev_private;
+	priv->disp_pwr_sync = disp_pwr_sync;
 
 	ret = add_display_components(&pdev->dev, &match);
 	if (ret)
@@ -2629,8 +2642,14 @@ static struct platform_driver msm_platform_driver = {
 
 static int __init msm_drm_register(void)
 {
+	int ret;
+
 	if (!modeset)
 		return -EINVAL;
+
+	ret = sde_disp_pwr_sync_register();
+	if (ret)
+		return ret;
 
 	DBG("init");
 	msm_lsr_init();
@@ -2670,6 +2689,7 @@ static void __exit msm_drm_unregister(void)
 	sde_shd_unregister();
 	msm_lsr_exit();
 	platform_driver_unregister(&msm_platform_driver);
+	sde_disp_pwr_sync_unregister();
 }
 
 module_init(msm_drm_register);

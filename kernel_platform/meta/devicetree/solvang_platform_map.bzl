@@ -34,7 +34,8 @@ solvang_platform_map = {
             {"name": "solvang-ff-dvt1.0.2-overlay.dtbo"},
             {"name": "solvang-ned-dvt1.0.0-overlay.dtbo"},
             {"name": "solvang-ned-dvt1.0.1-overlay.dtbo"},
-            {"name": "solvang-ned-dvt1.0.2-overlay.dtbo"}
+            {"name": "solvang-ned-dvt1.0.2-overlay.dtbo"},
+            {"name": "solvang-ff-pvt1.0.0-overlay.dtbo"}
         ],
     },
 }

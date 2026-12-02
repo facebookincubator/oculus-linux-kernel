@@ -59,7 +59,7 @@ include $(CLEAR_VARS)
 ifneq ($(findstring vendor,$(LOCAL_PATH)),)
 
 ifneq ($(findstring opensource,$(LOCAL_PATH)),)
-       TOUCH_BLD_DIR := $(shell pwd)/vendor/qcom/opensource/touch-drivers
+       TOUCH_BLD_DIR := $(shell pwd)/$(BOARD_OPENSOURCE_DIR)/touch-drivers
 endif # opensource
 
 DLKM_DIR := $(TOP)/device/qcom/common/dlkm

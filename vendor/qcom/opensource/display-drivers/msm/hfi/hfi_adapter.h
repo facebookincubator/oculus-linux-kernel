@@ -10,6 +10,7 @@
 #include <linux/types.h>
 #include <linux/list.h>
 #include <linux/mutex.h>
+#include <linux/notifier.h>
 #include <linux/kthread.h>
 #include <linux/spinlock.h>
 #include <linux/scatterlist.h>
@@ -125,6 +126,23 @@ struct hfi_adapter_t {
 
 	/* Shutdown coordination */
 	atomic_t shutdown_in_progress;
+
+	/* Forward-progress watchdog: consecutive command timeouts with no
+	 * intervening response, and rate limiting for the recovery it triggers.
+	 * The restart itself is deferred to recovery_work — requesting it inline
+	 * from the commit path deadlocks the SSR worker against the commit
+	 * thread and ends in an apps watchdog bite.
+	 */
+	atomic_t consecutive_rsp_timeouts;
+	atomic_t consecutive_event_timeouts;
+	unsigned long last_recovery_jiffies;
+	bool recovery_attempted;
+	struct work_struct recovery_work;
+
+	/* set between lpass BEFORE_SHUTDOWN and AFTER_POWERUP */
+	atomic_t adsp_down;
+	struct notifier_block adsp_ssr_nb;
+	void *adsp_ssr_handle;
 };
 
 /**
@@ -462,6 +480,13 @@ int hfi_adapter_notify_rsp_timeout(struct hfi_client_t *ctx);
  * @ctx: Pointer to hfi_client struct.
  */
 void hfi_adapter_deinit(struct hfi_client_t *ctx);
+
+/**
+ * hfi_adapter_note_event_result - report the outcome of a frame-event wait
+ * @ctx: client context
+ * @timed_out: true if the wait expired without the DCP delivering the event
+ */
+void hfi_adapter_note_event_result(struct hfi_client_t *ctx, bool timed_out);
 
 /**
  * hfi_adapter_map_sg_table - API to map given scatter-gather table to DCP

@@ -69,6 +69,7 @@ int ams_i2c_write(struct i2c_client *client, u8 *shadow, u8 reg, u8 val)
         if (ret < 0) {
             dev_err(&client->dev, "%s: failed to write register %x err= %d\n",
                     __func__, reg, ret);
+            return ret;
         }
     }
 
@@ -166,13 +167,13 @@ int ams_i2c_modify(struct i2c_client *client, u8 *shadow, u8 reg, u8 mask, u8 va
     u8 temp;
 
     ret = ams_i2c_read(client, reg, &temp);
+    if (ret < 0)
+        return ret;
+
     temp &= ~mask;
     temp |= val;
-    ret = ams_i2c_write(client, shadow, reg, temp);
 
-    shadow[reg] = temp;
-
-    return ret;
+    return ams_i2c_write(client, shadow, reg, temp);
 }
 
 

@@ -65,6 +65,7 @@
 #define DPUID(dev)			dev->primary->index
 
 struct msm_kms;
+struct sde_disp_pwr_sync;
 struct msm_gpu;
 struct msm_mmu;
 struct msm_mdss;
@@ -1305,6 +1306,7 @@ struct msm_drm_private {
 	struct drm_device *dev;
 
 	struct msm_kms *kms;
+	struct sde_disp_pwr_sync *disp_pwr_sync;
 
 	struct sde_power_handle phandle;
 

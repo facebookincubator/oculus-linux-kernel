@@ -27,6 +27,7 @@
 /* Include Files */
 #include <wbuff.h>
 #include "cfg_ucfg_api.h"
+#include "cfg_nan.h"
 #include <wlan_hdd_includes.h>
 #include <cds_api.h>
 #include <cds_sched.h>
@@ -164,7 +165,7 @@
 #include "wlan_fwol_ucfg_api.h"
 #include "wlan_policy_mgr_ucfg.h"
 #include "qdf_func_tracker.h"
-
+#include "wlan_mlme_api.h"
 #include "sme_api.h"
 
 #ifdef CNSS_GENL
@@ -668,8 +669,7 @@ hdd_mic_init_work(struct hdd_adapter *adapter)
 void hdd_start_complete(int ret)
 {
 	wlan_start_ret_val = ret;
-
-	complete(&wlan_start_comp);
+	complete_all(&wlan_start_comp);
 }
 
 /**
@@ -3490,6 +3490,24 @@ static int hdd_stop_link_adapter(struct hdd_context *hdd_ctx,
 }
 #endif
 
+static bool hdd_check_is_ndi_vdev_up(struct wlan_objmgr_psoc *psoc)
+{
+       enum QDF_OPMODE mode;
+       uint32_t vdev_id;
+       struct wlan_objmgr_vdev *vdev;
+
+       wlan_objmgr_for_each_psoc_vdev(psoc, vdev_id, vdev) {
+               wlan_vdev_obj_lock(vdev);
+               mode = wlan_vdev_mlme_get_opmode(vdev);
+               if (mode == QDF_NDI_MODE) {
+                       wlan_vdev_obj_unlock(vdev);
+                       return true;
+               }
+               wlan_vdev_obj_unlock(vdev);
+       }
+       return false;
+}
+
 /**
  * hdd_start_adapter() - Wrapper function for device specific adapter
  * @adapter: pointer to HDD adapter
@@ -3509,6 +3527,39 @@ int hdd_start_adapter(struct hdd_adapter *adapter)
 #endif
 
 	hdd_enter_dev(adapter->dev);
+
+	/* Reserve the last ndi_max_support vdev slot(s) exclusively for NDI */
+	if (device_mode != QDF_NDI_MODE) {
+		struct hdd_context *hdd_ctx = WLAN_HDD_GET_CTX(adapter);
+		struct wlan_objmgr_psoc *psoc;
+		uint8_t max_vdev, cur_vdev;
+		uint32_t ndi_reserved;
+
+		if (!hdd_ctx) {
+			hdd_err("Invalid context, HDD context is null");
+			goto err_start_adapter;
+		}
+
+		psoc = hdd_ctx->psoc;
+		if (!psoc) {
+			hdd_err("HDD psoc is invalid");
+			goto err_start_adapter;
+		}
+
+		wlan_psoc_obj_lock(psoc);
+		max_vdev = wlan_psoc_get_max_vdev_count(psoc);
+		cur_vdev = psoc->soc_objmgr.wlan_vdev_count;
+		ndi_reserved = cfg_get(psoc, CFG_NDI_MAX_SUPPORT);
+		wlan_psoc_obj_unlock(psoc);
+
+		if (ucfg_nan_is_vdev_creation_allowed(psoc) && ndi_reserved &&
+		    !(hdd_check_is_ndi_vdev_up(psoc)) &&
+		    (uint32_t)cur_vdev + ndi_reserved >= (uint32_t)max_vdev) {
+			hdd_err("Cannot start adapter mode %d: last %u vdev slot(s) reserved for NDI (cur=%u max=%u)",
+				device_mode, ndi_reserved, cur_vdev, max_vdev);
+			goto err_start_adapter;
+		}
+	}
 
 	switch (device_mode) {
 	case QDF_STA_MODE:
@@ -5028,6 +5079,13 @@ int hdd_wlan_start_modules(struct hdd_context *hdd_ctx, bool reinit)
 				   hdd_ipa_send_nbuf_to_network);
 	ucfg_ipa_reg_rps_enable_cb(hdd_ctx->pdev,
 				   hdd_adapter_set_rps);
+
+	/*
+	 * Fill current time to runtime resume start time stamp to avoid
+	 * incorrect cxpc up time logging for first runtime suspend
+	 */
+	hdd_ctx->runtime_resume_start_time_stamp = qdf_get_log_timestamp_usecs();
+
 	hdd_exit();
 
 	return 0;
@@ -6768,19 +6826,21 @@ int hdd_vdev_destroy(struct hdd_adapter *adapter)
 		goto send_status;
 	}
 
-	/* block on a completion variable until sme session is closed */
-	rc = wait_for_completion_timeout(
-			&adapter->vdev_destroy_event,
-			msecs_to_jiffies(SME_CMD_VDEV_CREATE_DELETE_TIMEOUT));
-	if (!rc) {
-		hdd_err("vdev %d: timed out waiting for delete", vdev_id);
-		clear_bit(SME_SESSION_OPENED, &adapter->event_flags);
-		sme_cleanup_session(hdd_ctx->mac_handle, vdev_id);
-		cds_flush_logs(WLAN_LOG_TYPE_FATAL,
-			       WLAN_LOG_INDICATOR_HOST_DRIVER,
-			       WLAN_LOG_REASON_VDEV_DELETE_RSP_TIMED_OUT,
-			       true, true);
-		status = QDF_STATUS_E_TIMEOUT;
+	if (!cds_is_driver_recovering()) {
+		/* block on a completion variable until sme session is closed */
+		rc = wait_for_completion_timeout(
+				&adapter->vdev_destroy_event,
+				msecs_to_jiffies(SME_CMD_VDEV_CREATE_DELETE_TIMEOUT));
+		if (!rc) {
+			hdd_err("vdev %d: timed out waiting for delete", vdev_id);
+			clear_bit(SME_SESSION_OPENED, &adapter->event_flags);
+			sme_cleanup_session(hdd_ctx->mac_handle, vdev_id);
+			cds_flush_logs(WLAN_LOG_TYPE_FATAL,
+					WLAN_LOG_INDICATOR_HOST_DRIVER,
+					WLAN_LOG_REASON_VDEV_DELETE_RSP_TIMED_OUT,
+					true, true);
+			status = QDF_STATUS_E_TIMEOUT;
+		}
 	}
 
 	hdd_nofl_debug("vdev %d destroyed successfully", vdev_id);
@@ -8908,7 +8968,7 @@ void  hdd_deinit_all_adapters(struct hdd_context *hdd_ctx, bool rtnl_held)
 QDF_STATUS hdd_stop_all_adapters(struct hdd_context *hdd_ctx)
 {
 	struct hdd_adapter *adapter, *next_adapter = NULL;
-	QDF_STATUS status = QDF_STATUS_SUCCESS;
+	QDF_STATUS status, ret_status = QDF_STATUS_SUCCESS;
 
 	hdd_enter();
 
@@ -8921,12 +8981,12 @@ QDF_STATUS hdd_stop_all_adapters(struct hdd_context *hdd_ctx)
 		hdd_adapter_dev_put_debug(adapter,
 					  NET_DEV_HOLD_STOP_ALL_ADAPTERS);
 		if (QDF_IS_STATUS_ERROR(status))
-			break;
+			ret_status = status;
 	}
 
 	hdd_exit();
 
-	return status;
+	return ret_status;
 }
 
 void hdd_set_netdev_flags(struct hdd_adapter *adapter)
@@ -10718,6 +10778,11 @@ static inline void _hdd_pm_qos_update_request(struct hdd_context *hdd_ctx,
 
 	if (qdf_cpumask_empty(pm_qos_cpu_mask)) {
 		for_each_present_cpu(cpu) {
+			if (!hdd_ctx->pm_qos_req[cpu].dev) {
+				hdd_info_rl("Skip pm_qos update for cpu %d: dev is null",
+					    cpu);
+				continue;
+			}
 			dev_pm_qos_update_request(
 				&hdd_ctx->pm_qos_req[cpu],
 				default_latency);
@@ -10727,12 +10792,22 @@ static inline void _hdd_pm_qos_update_request(struct hdd_context *hdd_ctx,
 			  default_latency);
 	} else { /* Set latency to default for CPUs not included in mask */
 		qdf_for_each_cpu_not(cpu, &hdd_ctx->qos_cpu_mask) {
+			if (!hdd_ctx->pm_qos_req[cpu].dev) {
+				hdd_info_rl("Skip pm_qos update for cpu %d: dev is null",
+					    cpu);
+				continue;
+			}
 			dev_pm_qos_update_request(
 				&hdd_ctx->pm_qos_req[cpu],
 				default_latency);
 		}
 		/* Set latency for CPUs included in mask */
 		qdf_for_each_cpu(cpu, &hdd_ctx->qos_cpu_mask) {
+			if (!hdd_ctx->pm_qos_req[cpu].dev) {
+				hdd_info_rl("Skip pm_qos update for cpu %d: dev is null",
+					    cpu);
+				continue;
+			}
 			dev_pm_qos_update_request(
 				&hdd_ctx->pm_qos_req[cpu],
 				latency);
@@ -10799,6 +10874,11 @@ static inline void hdd_pm_qos_remove_request(struct hdd_context *hdd_ctx)
 	int cpu;
 
 	for_each_present_cpu(cpu) {
+		if (!hdd_ctx->pm_qos_req[cpu].dev) {
+			hdd_info_rl("Skip pm_qos remove for cpu %d: dev is null",
+				    cpu);
+			continue;
+		}
 		dev_pm_qos_remove_request(&hdd_ctx->pm_qos_req[cpu]);
 		hdd_debug("Remove dev_pm_qos_request for all cpus: %d", cpu);
 	}
@@ -13535,6 +13615,9 @@ static int __hdd_psoc_idle_restart(struct hdd_context *hdd_ctx)
 		return ret;
 
 	ret = hdd_wlan_start_modules(hdd_ctx, false);
+
+	if (hdd_ctx->driver_status == DRIVER_MODULES_ENABLED)
+		hdd_ctx->runtime_resume_start_time_stamp = qdf_get_log_timestamp_usecs();
 
 	hdd_soc_idle_restart_unlock();
 
@@ -18237,6 +18320,8 @@ static ssize_t wlan_hdd_state_ctrl_param_write(struct file *filp,
 	bool is_wait_for_ready = false;
 	bool turning_on = false;
 
+	hdd_enter();
+
 	if (copy_from_user(buf, user_buf, 3)) {
 		pr_err("Failed to read buffer\n");
 		return -EINVAL;
@@ -18256,20 +18341,21 @@ static ssize_t wlan_hdd_state_ctrl_param_write(struct file *filp,
 	if (strncmp(buf, wlan_wait_for_ready_str,
 		    strlen(wlan_wait_for_ready_str)) == 0) {
 		is_wait_for_ready = true;
-		pr_info("Wifi wait for ready from UI\n");
+		hdd_info("Wifi wait for ready from UI\n");
 	} else if (strncmp(buf, wlan_on_str, strlen(wlan_on_str)) != 0) {
 		pr_err("Invalid value received from framework");
 		goto exit;
 	}
 
-	if (!cds_is_driver_loaded() || cds_is_driver_recovering()) {
-		rc = wait_for_completion_timeout(&wlan_start_comp,
-				msecs_to_jiffies(HDD_WLAN_START_WAIT_TIME));
-		if (!rc) {
-			pr_err("Timed-out!!");
-			ret = -EINVAL;
-			return ret;
-		}
+	hdd_info("is_driver_loaded %d is_driver_recovering %d",
+		 cds_is_driver_loaded(), cds_is_driver_recovering());
+
+	rc = wait_for_completion_timeout(&wlan_start_comp,
+			msecs_to_jiffies(HDD_WLAN_START_WAIT_TIME));
+	if (!rc) {
+		pr_err("Timed-out!!");
+		ret = -EINVAL;
+		return ret;
 	}
 
 	if (is_wait_for_ready)
@@ -18286,6 +18372,7 @@ exit:
 	if (turning_on)
 		hdd_inform_wifi_on();
 
+	hdd_exit();
 	return count;
 }
 

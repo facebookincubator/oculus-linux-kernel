@@ -123,6 +123,7 @@ struct ams_chip {
     struct task_struct *poll_irq;
     int brightness;
     uint8_t device_index;
+    int init_retry_count;
 };
 
 struct feature_callbacks {
@@ -148,5 +149,6 @@ struct tsl2521_i2c_platform_data {
 };
 
 int tsl2521_time_base_correction(struct ams_chip *chip, uint32_t vsync_period_ms);
+int tsl2521_verify_and_reinit(struct ams_chip *chip);
 
 #endif /* __TSL2521_H */

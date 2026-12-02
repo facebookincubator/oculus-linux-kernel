@@ -162,7 +162,7 @@ static void hif_pci_runtime_pm_warn(struct hif_softc *scn,
 			       ctx->name, ctx->timeout);
 	}
 
-	if (qdf_is_fw_down()) {
+	if (qdf_is_recovering() || qdf_is_fw_down()) {
 		hif_err("fw is down");
 		return;
 	}
@@ -479,7 +479,7 @@ static void  hif_check_for_get_put_out_of_sync(struct hif_softc *scn)
 	int32_t get_count, put_count;
 	struct hif_runtime_pm_ctx *rpm_ctx = hif_bus_get_rpm_ctx(scn);
 
-	if (qdf_is_fw_down())
+	if (qdf_is_recovering() || qdf_is_fw_down())
 		return;
 
 	for (i = 0; i < RTPM_ID_MAX; i++) {
@@ -1950,6 +1950,15 @@ void hif_pm_runtime_update_stats(struct hif_opaque_softc *hif_ctx,
 		break;
 	case HIF_PM_HTC_STATS_PUT_HTT_FETCH_PKTS:
 		rpm_ctx->pm_stats.pm_stats_htc.rtpm_put_htt_fetch_pkts++;
+		break;
+	case HIF_PM_HTC_STATS_PUT_HTC_FLUSH:
+		rpm_ctx->pm_stats.pm_stats_htc.rtpm_put_htc_flush++;
+		break;
+	case HIF_PM_HTC_STATS_PUT_HTC_BUNDLE:
+		rpm_ctx->pm_stats.pm_stats_htc.rtpm_put_htc_bundle++;
+		break;
+	case HIF_PM_HTC_STATS_PUT_HTC_TX_COMPLETION:
+		rpm_ctx->pm_stats.pm_stats_htc.rtpm_put_htc_tx_completion++;
 		break;
 	default:
 		break;

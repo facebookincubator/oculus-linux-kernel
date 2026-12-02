@@ -128,6 +128,8 @@ struct qcom_adsp {
 	struct qcom_q6v5 q6v5;
 	struct q6_subdev *q6_subdev;
 	int q6_subdev_count;
+	/* ADSP signalled start since the last (re)boot; start_done is consumed by the wait. */
+	bool booted;
 
 	struct clk *xo;
 	struct clk *aggre2_clk;
@@ -735,6 +737,7 @@ static int adsp_start(struct rproc *rproc)
 	int ret, err, i;
 
 	trace_rproc_qcom_event(dev_name(adsp->dev), "adsp_start", "enter");
+	adsp->booted = false;
 
 	if (adsp->check_status)
 		refcount_set(&adsp->current_users, 0);
@@ -852,6 +855,7 @@ static int adsp_start(struct rproc *rproc)
 
 	if (!qcom_pil_timeouts_disabled()) {
 		ret = qcom_q6v5_wait_for_start(&adsp->q6v5, msecs_to_jiffies(5000));
+		adsp->booted = !ret;
 		if (ret && adsp->recover_on_boot_fail) {
 			dev_err(adsp->dev, "remoteproc %s failed to bootup, attempting recovery\n",
 				adsp->rproc->name);
@@ -1311,6 +1315,66 @@ static void qcom_pas_handover(struct qcom_q6v5 *q6v5)
 	adsp_pds_disable(adsp, adsp->proxy_pds, adsp->proxy_pd_count);
 }
 
+/*
+ * Subdevs (LPAI AWM/SWM) copy their TCM into the carveout only from the
+ * warm-reset SDI path that follows an ERR_FATAL; the ADSP err-fatals them from
+ * its own crash path. An AP-initiated recovery (stop timeout, injected crash)
+ * reaches here with the ADSP still running and unaware, and the subdev PAS
+ * shutdown below would kill the children before they dump. Raise the stop bit
+ * first: sys_m handles it as "APPS force stop", err-fatals both children and
+ * acks with stop-ack. Skipped when the ADSP already crashed (it notified the
+ * children itself) or never reported ready (the children never armed SDI).
+ */
+static void adsp_force_stop_for_subdev_dump(struct qcom_adsp *adsp)
+{
+	struct qcom_q6v5 *q6v5 = &adsp->q6v5;
+
+	if (!adsp->q6_subdev || adsp->rproc->state != RPROC_CRASHED ||
+	    !q6v5->running || !adsp->booted)
+		return;
+
+	dev_info(adsp->dev, "force-stopping %s so subdevs can dump TCM\n",
+		 adsp->rproc->name);
+
+	q6v5->running = false;
+	reinit_completion(&q6v5->stop_done);
+	qcom_smem_state_update_bits(q6v5->state, BIT(q6v5->stop_bit), BIT(q6v5->stop_bit));
+	if (!wait_for_completion_timeout(&q6v5->stop_done, 5 * HZ))
+		dev_err(adsp->dev, "no stop-ack for subdev dump force-stop\n");
+	qcom_smem_state_update_bits(q6v5->state, BIT(q6v5->stop_bit), 0);
+}
+
+#define LPAI_CRASH_METADATA_MAGIC	0x4352534d	/* "MSRC" */
+#define LPAI_CRASH_METADATA_VERSION	1
+
+/*
+ * Without the SDI copy the carveout still holds the image as loaded at boot,
+ * which yields an ELF with no TCM contents. The crash-metadata block lives in
+ * DTCM and is absent from the loaded image, so it only shows up in the
+ * carveout once the SDI copy has run.
+ */
+static bool subdev_has_tcm_snapshot(struct q6_subdev *subdev)
+{
+	struct qcom_dump_segment *entry;
+	const u32 *words;
+	size_t i, n;
+
+	list_for_each_entry(entry, &subdev->dump_segments, node) {
+		if (!entry->va)
+			return true;
+
+		words = entry->va;
+		n = entry->size / sizeof(u32);
+		for (i = 0; i + 1 < n; i++) {
+			if (words[i] == LPAI_CRASH_METADATA_MAGIC &&
+			    words[i + 1] == LPAI_CRASH_METADATA_VERSION)
+				return true;
+		}
+	}
+
+	return false;
+}
+
 static int adsp_stop(struct rproc *rproc)
 {
 	struct qcom_adsp *adsp = rproc->priv;
@@ -1318,6 +1382,7 @@ static int adsp_stop(struct rproc *rproc)
 	int i, ret = 0;
 
 	trace_rproc_qcom_event(dev_name(adsp->dev), "adsp_stop", "enter");
+	adsp_force_stop_for_subdev_dump(adsp);
 	if (adsp->q6_subdev) {
 		for (i = 0; i < adsp->q6_subdev_count; i++) {
 			ret = qcom_scm_pas_shutdown(adsp->q6_subdev[i].pas_id);
@@ -1366,6 +1431,12 @@ static int adsp_stop(struct rproc *rproc)
 	    rproc->dump_conf != RPROC_COREDUMP_DISABLED) {
 		if (adsp->q6_subdev) {
 			for (i = 0; i < adsp->q6_subdev_count; i++) {
+				if (!subdev_has_tcm_snapshot(&adsp->q6_subdev[i])) {
+					dev_warn(adsp->dev,
+						 "%s: no TCM snapshot in carveout, skipping ramdump\n",
+						 adsp->q6_subdev[i].firmware_name);
+					continue;
+				}
 				ret = qcom_elf_dump(&adsp->q6_subdev[i].dump_segments,
 						    adsp->q6_subdev[i].dev,
 						    rproc->elf_class);
@@ -1496,6 +1567,7 @@ static int adsp_attach(struct rproc *rproc)
 			panic("Panicking, timed out on ping/pong for %s\n", rproc->name);
 		}
 		adsp->q6v5.running = true;
+		adsp->booted = true;
 
 		if (!adsp->firmware) {
 			ret = request_firmware(&adsp->firmware, rproc->firmware, adsp->dev);

@@ -16,5 +16,6 @@
 
 void ams_tsl2521_remove_flicker(struct ams_chip *chip);
 int ams_tsl2521_init_flicker(struct ams_chip *chip);
+int tsl2521_flicker_recover(struct ams_chip *chip);
 
 #endif /* __AMS_TSL2521_ALS_H */

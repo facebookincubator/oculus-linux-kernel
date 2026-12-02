@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-only
 /*
  * Copyright (c) 2017-2021, The Linux Foundation. All rights reserved.
- * Copyright (c) 2023,2025 Qualcomm Innovation Center, Inc. All rights reserved.
+ * Copyright (c) Qualcomm Technologies, Inc. and/or its subsidiaries.
  */
 
 #include "cam_csiphy_dev.h"
@@ -14,6 +14,24 @@
 
 static struct dentry *root_dentry;
 
+#define CSIPHY_DEBUGFS_NAME_MAX_SIZE 40
+
+static inline void cam_csiphy_trigger_reg_dump(struct csiphy_device *csiphy_dev)
+{
+	cam_csiphy_common_status_reg_dump(csiphy_dev);
+	CAM_INFO(CAM_CSIPHY, "Camera csiphy common status registers dumped");
+
+	if (csiphy_dev->en_full_phy_reg_dump) {
+		cam_csiphy_full_reg_dump(&csiphy_dev->soc_info);
+		CAM_INFO(CAM_CSIPHY, "Camera csiphy full registers dumped");
+	}
+
+	if (csiphy_dev->en_lane_status_reg_dump) {
+		cam_csiphy_dump_lane_status(csiphy_dev);
+		CAM_INFO(CAM_CSIPHY, "Camera csiphy lane status registers dumped");
+	}
+}
+
 static void cam_csiphy_subdev_handle_message(
 		struct v4l2_subdev *sd,
 		enum cam_subdev_message_type_t message_type,
@@ -25,8 +43,10 @@ static void cam_csiphy_subdev_handle_message(
 	case CAM_SUBDEV_MESSAGE_IRQ_ERR:
 		CAM_INFO(CAM_CSIPHY, "subdev index : %d CSIPHY index: %d",
 				csiphy_dev->soc_info.index, data);
-		if (data == csiphy_dev->soc_info.index)
+		if (data == csiphy_dev->soc_info.index) {
 			cam_csiphy_status_dmp(csiphy_dev);
+			cam_csiphy_trigger_reg_dump(csiphy_dev);
+		}
 		break;
 	default:
 		break;
@@ -37,7 +57,7 @@ static int cam_csiphy_debug_register(struct csiphy_device *csiphy_dev)
 {
 	int rc = 0;
 	struct dentry *dbgfileptr = NULL;
-	char debugfs_name[25];
+	char debugfs_name[CSIPHY_DEBUGFS_NAME_MAX_SIZE];
 
 	if (!csiphy_dev) {
 		CAM_ERR(CAM_CSIPHY, "null CSIPHY dev ptr");
@@ -56,11 +76,23 @@ static int cam_csiphy_debug_register(struct csiphy_device *csiphy_dev)
 		root_dentry = dbgfileptr;
 	}
 
-	snprintf(debugfs_name, 25, "%s%d%s", "csiphy",
-		csiphy_dev->soc_info.index,
-		"_en_irq_dump");
+	snprintf(debugfs_name, CSIPHY_DEBUGFS_NAME_MAX_SIZE,
+		"csiphy%d_en_irq_dump",
+		csiphy_dev->soc_info.index);
 	debugfs_create_bool(debugfs_name, 0644,
 		root_dentry, &csiphy_dev->enable_irq_dump);
+
+	snprintf(debugfs_name, CSIPHY_DEBUGFS_NAME_MAX_SIZE,
+		"csiphy%d_en_lane_status_reg_dump",
+		csiphy_dev->soc_info.index);
+	debugfs_create_bool(debugfs_name, 0644,
+		root_dentry, &csiphy_dev->en_lane_status_reg_dump);
+
+	snprintf(debugfs_name, CSIPHY_DEBUGFS_NAME_MAX_SIZE,
+		"csiphy%d_en_full_phy_reg_dump",
+		csiphy_dev->soc_info.index);
+	debugfs_create_bool(debugfs_name, 0644,
+		root_dentry, &csiphy_dev->en_full_phy_reg_dump);
 
 end:
 	return rc;

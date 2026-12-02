@@ -383,6 +383,10 @@ lim_send_probe_req_mgmt_frame(struct mac_context *mac_ctx,
 	if (extracted_ext_cap_flag)
 		lim_merge_extcap_struct(&pr->ExtCap, &extracted_ext_cap, true);
 
+	if (pesession)
+		populate_dot11f_btm_extended_caps(mac_ctx, pesession,
+						  &pr->ExtCap);
+
 	/* That's it-- now we pack it.  First, how much space are we going to */
 	status = dot11f_get_packed_probe_request_size(mac_ctx, pr, &payload);
 	if (DOT11F_FAILED(status)) {
@@ -2245,7 +2249,7 @@ lim_send_assoc_req_mgmt_frame(struct mac_context *mac_ctx,
 	uint8_t mbo_ie_len = 0, adaptive_11r_ie_len = 0, rsnx_ie_len = 0;
 	uint16_t rsn_sel_ie_len = 0;
 	uint8_t mscs_ext_ie_len = 0;
-	bool bss_mfp_capable, frag_ie_present = false;
+	bool bss_mfp_capable = false, frag_ie_present = false;
 	int8_t peer_rssi = 0;
 	uint16_t fils_hlp_ie_len = 0;
 	struct cm_roam_values_copy mdie_cfg = {0};
@@ -2704,17 +2708,12 @@ lim_send_assoc_req_mgmt_frame(struct mac_context *mac_ctx,
 		/* Include the EID and length fields */
 		mbo_ie_len = mbo_ie[1] + 2;
 
-		if (pe_session->connected_akm == ANI_AKM_TYPE_NONE)
-			is_open_auth = true;
-
-		pe_debug("Stripped MBO IE of length %d is_open_auth:%d",
+		pe_err("Stripped MBO IE of length %d is_open_auth:%d",
 			 mbo_ie_len, is_open_auth);
 
 		if (!is_open_auth) {
-			bss_mfp_capable =
-				lim_get_vdev_rmf_capable(mac_ctx, pe_session);
 			if (!bss_mfp_capable) {
-				pe_debug("Peer doesn't support PMF, Don't add MBO IE");
+				pe_err("Peer doesn't support PMF, Don't add MBO IE");
 				qdf_mem_free(mbo_ie);
 				mbo_ie = NULL;
 				mbo_ie_len = 0;

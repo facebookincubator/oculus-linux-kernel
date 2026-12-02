@@ -78,4 +78,25 @@ int cam_csiphy_mem_dmp(struct cam_hw_soc_info *soc_info);
  * This API dumps memory for the entire status region
  */
 int32_t cam_csiphy_status_dmp(struct csiphy_device *csiphy_dev);
+
+/**
+ * @csiphy_dev: CSIPhy device structure
+ *
+ * This API clears CSIPHY interrupt status registers
+ */
+int32_t cam_csiphy_irq_clear(struct csiphy_device *csiphy_dev);
+
+/**
+ * @soc_info: Soc info of cam hw driver module
+ *
+ * This API dumps memory for the entire mapped register region
+ */
+int32_t cam_csiphy_full_reg_dump(struct cam_hw_soc_info *soc_info);
+
+/**
+ * @csiphy_dev: CSIPhy device structure
+ *
+ * This API dumps common status registers
+ */
+int32_t cam_csiphy_common_status_reg_dump(struct csiphy_device *csiphy_dev);
 #endif /* _CAM_CSIPHY_SOC_H_ */

@@ -17,11 +17,6 @@
         qcom,oem-id = <0xFE>;
 };
 
-&adsp_pas {
-        firmware-name = "adsp.mdt", "adsp_dtb.mdt";
-        subdev-firmware-name = "lpai_wm_edbv0_1.mdt", "lpai_am_p1.mdt";
-};
-
 &novatek_ts {
         status = "disabled";
 };

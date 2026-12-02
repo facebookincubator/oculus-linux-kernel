@@ -1198,6 +1198,12 @@ enum hif_pm_link_state {
  *                                      HTT packets from endpoint TX queue
  * HIF_PM_HTC_STATS_PUT_HTT_FETCH_PKTS: PM stats for RTPM PUT while fetching
  *                                      HTT packets from endpoint TX queue
+ * HIF_PM_HTC_STATS_PUT_HTC_FLUSH: PM stats for RTPM PUT done while flushing
+ *                                 endpoint TX/TxLookup queue (e.g. SSR)
+ * HIF_PM_HTC_STATS_PUT_HTC_BUNDLE: PM stats for RTPM PUT done per sub-packet
+ *                                  of a completed bundled TX packet
+ * HIF_PM_HTC_STATS_PUT_HTC_TX_COMPLETION: PM stats for RTPM PUT done on
+ *                                         normal (non-bundled) TX completion
  */
 enum hif_pm_htc_stats {
 	HIF_PM_HTC_STATS_GET_HTT_RESPONSE,
@@ -1210,6 +1216,9 @@ enum hif_pm_htc_stats {
 	HIF_PM_HTC_STATS_PUT_HTC_KICK_QUEUES,
 	HIF_PM_HTC_STATS_GET_HTT_FETCH_PKTS,
 	HIF_PM_HTC_STATS_PUT_HTT_FETCH_PKTS,
+	HIF_PM_HTC_STATS_PUT_HTC_FLUSH,
+	HIF_PM_HTC_STATS_PUT_HTC_BUNDLE,
+	HIF_PM_HTC_STATS_PUT_HTC_TX_COMPLETION,
 };
 
 #ifdef FEATURE_RUNTIME_PM

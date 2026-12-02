@@ -615,6 +615,10 @@ config REMOVE_PKT_LOG
 	bool "Enable suuport to disable packet log"
 	default n
 
+config BUS_AUTO_SUSPEND
+	bool "Enable bus auto suspend support"
+	default n
+
 config HIF_SNOC
 	bool "Enable hif snoc feature"
 	default n
@@ -1568,5 +1572,13 @@ config MAX_QDF_TRACE_RECORDS
 
 config WLAN_DBGLOG_DISABLE_STRINGS
 	bool "disable debug string"
+	default n
+
+config WLAN_SURVEY_NOISE_FLOOR
+	int "Survey noise floor value reported in dBm"
+	default -96
+
+config LE_PLATFORM
+	bool "Indicate changes for LE platform"
 	default n
 endif # QCA_CLD_WLAN

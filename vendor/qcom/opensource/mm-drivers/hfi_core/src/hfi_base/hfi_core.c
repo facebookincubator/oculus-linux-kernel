@@ -1057,6 +1057,109 @@ int hfi_core_notify_rsp_timeout(struct hfi_core_session *hfi_session)
 }
 EXPORT_SYMBOL_GPL(hfi_core_notify_rsp_timeout);
 
+/*
+ * Bring a still-running DCP to a stop before the restart tears it down.
+ * hfi_core_stop_fw_comm() ends in qcom_scm_pas_shutdown(), which never returns
+ * if the peripheral is still live, hanging the CPU until the apps watchdog
+ * bites. The fatal-IRQ path does not need this because the DCP is already dead
+ * by the time it runs. Sleeps, so callers must be in process context.
+ */
+static int hfi_core_stop_dcp(struct hfi_core_drv_data *drv_data)
+{
+	int ret, ack;
+
+	if (IS_ERR_OR_NULL(drv_data->smem_info.smem_state)) {
+		HFI_CORE_ERR("invalid smem state, cannot stop dcp\n");
+		return -EINVAL;
+	}
+
+	ret = qcom_smem_state_update_bits(drv_data->smem_info.smem_state,
+		BIT(drv_data->smem_info.stop_bit), BIT(drv_data->smem_info.stop_bit));
+	if (ret) {
+		HFI_CORE_ERR("failed to set stop bit, ret: %d\n", ret);
+		return ret;
+	}
+
+	ack = hfi_core_irq_wait(drv_data, HFI_IRQ_SIGNAL_STOP_ACK_BIT);
+	if (ack) {
+		/*
+		 * Without the ack the DCP is not quiesced, so a restart would hang
+		 * in pas_shutdown. Leaving the display dead is recoverable; a
+		 * watchdog reboot is not. Drop the request we made before giving up.
+		 */
+		HFI_CORE_ERR("no stop ack from DCP, ret: %d\n", ack);
+		if (qcom_smem_state_update_bits(drv_data->smem_info.smem_state,
+				BIT(drv_data->smem_info.stop_bit), 0))
+			HFI_CORE_ERR("failed to clear stop bit after failed stop\n");
+		return ack;
+	}
+
+	/*
+	 * Leave the request asserted across the teardown; hfi_core_restart_fw_comm()
+	 * releases it, the same contract the ADSP SSR path relies on. Clearing it
+	 * here would let the DCP resume before qcom_scm_pas_shutdown() runs, and in
+	 * practice also leaves the DCP no longer answering STOP_ACK once an ADSP
+	 * restart has asserted the same bit.
+	 */
+	return 0;
+}
+
+int hfi_core_trigger_ssr(struct hfi_core_session *hfi_session, const char *reason)
+{
+	bool already_in_ssr = false;
+	int ret;
+
+	HFI_CORE_DBG_H("+\n");
+
+	if (!hfi_session || !drv_data) {
+		HFI_CORE_ERR("invalid params\n");
+		return -EINVAL;
+	}
+
+	/*
+	 * Unlike the fatal IRQ handler this must never panic the AP: it is
+	 * driven by a software heuristic, so a false positive would take the
+	 * whole device down.
+	 */
+	if (atomic_read(&drv_data->disable_ssr_handling)) {
+		HFI_CORE_ERR("SSR handling disabled, cannot recover DCP (%s)\n",
+			reason ? reason : "unspecified");
+		return -EPERM;
+	}
+
+	spin_lock(&drv_data->ssr_info.spin_lock);
+	if (drv_data->ssr_info.ssr_in_progress)
+		already_in_ssr = true;
+	else
+		drv_data->ssr_info.ssr_in_progress = true;
+	spin_unlock(&drv_data->ssr_info.spin_lock);
+
+	if (already_in_ssr) {
+		HFI_CORE_DBG_SSR("ssr already in progress, ignoring request\n");
+		return -EALREADY;
+	}
+
+	HFI_CORE_ERR("software-triggered DCP SSR: %s\n",
+		reason ? reason : "unspecified");
+
+	ret = hfi_core_stop_dcp(drv_data);
+	if (ret) {
+		HFI_CORE_ERR("DCP did not stop, skipping restart to avoid a hang\n");
+		spin_lock(&drv_data->ssr_info.spin_lock);
+		drv_data->ssr_info.ssr_in_progress = false;
+		spin_unlock(&drv_data->ssr_info.spin_lock);
+		return ret;
+	}
+
+	kthread_queue_work(&drv_data->ssr_info.ssr_worker, &drv_data->ssr_info.ssr_work);
+	atomic_or(BIT(HFI_IRQ_SIGNAL_SSR_BIT), &drv_data->irq_info.irq_wait_signal);
+	wake_up_interruptible(&drv_data->irq_info.irq_wait_queue);
+
+	HFI_CORE_DBG_H("-\n");
+	return 0;
+}
+EXPORT_SYMBOL_GPL(hfi_core_trigger_ssr);
+
 #if IS_ENABLED(CONFIG_QTI_HW_FENCE)
 int hfi_core_hw_fence_init(struct hfi_core_session *hfi_session)
 {
