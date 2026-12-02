@@ -1,0 +1,10 @@
+diff --git a/Android.bp b/Android.bp
+index c9519440..64ac9cb2 100644
+--- a/Android.bp
++++ b/Android.bp
+@@ -35,4 +35,5 @@ rust_library {
+         "//apex_available:anyapex",
+     ],
+     visibility: ["//system/bpf/loader"],
++    shared_libs: ["libbpf"],
+ }
