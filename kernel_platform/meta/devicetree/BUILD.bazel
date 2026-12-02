@@ -1,0 +1,25 @@
+load("//build/kernel/kleaf:kernel.bzl", "kernel_dtstree")
+
+kernel_dtstree(
+    name = "meta_dt",
+    srcs = glob(
+        [
+            "Makefile",
+            "*.dtsi",
+            "*.dtso",
+            "*.dts",
+            "**/*.dtsi",
+            "**/*.dts",
+            "**/*.dtso",
+            "**/bindings/*",
+            "**/dt-bindings/*",
+        ],
+        exclude = [
+            "**/.*",
+            "**/.*/**",
+            "**/*.bazel",
+            "**/*.bzl",
+        ],
+    ) + ["//common:kernel_aarch64_sources"],
+    visibility = ["//visibility:public"],
+)

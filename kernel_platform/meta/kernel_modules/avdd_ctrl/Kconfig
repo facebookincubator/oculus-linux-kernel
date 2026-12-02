@@ -1,0 +1,10 @@
+config AVDD_CTRL
+	tristate "Redacted_a SiP analog-VDD rail control driver"
+	default m
+	help
+	  Drives a PMIC GPIO HIGH at boot to enable the panel AVDD rail on
+	  displayless (SiP/SMT) Redacted_a boards where the DSI panel driver is not
+	  managing it. Activates only when the kernel cmdline names the dummy
+	  rm6d030 displayless panel. Exposes a sysfs attribute under
+	  /sys/devices/platform/soc/soc:avdd_ctrl/avdd_ctrl_en for kirin
+	  manufacturing-test toggling. Bound by DT compatible "redacted_a,avdd_ctrl".

@@ -1,0 +1,153 @@
+load("//build/kernel/kleaf:kernel.bzl", "ddk_headers")
+
+package(
+    default_visibility = [
+      "//visibility:public"],
+)
+
+ddk_headers(
+    name = "linux_includes",
+    hdrs = glob([
+      "include/linux/*.h",
+    ]),
+    includes = ["include"]
+)
+
+ddk_headers(
+    name = "uapi_headers",
+    hdrs = glob([
+      "include/uapi/display/drm/*.h",
+      "include/uapi/display/hdcp/*.h",
+      "include/uapi/display/media/*.h",
+    ]),
+    includes = ["include/uapi/display"]
+)
+
+ddk_headers(
+    name = "dp_headers",
+    hdrs = glob([
+      "msm/dp/*.h",
+    ]),
+    includes = ["msm/dp"]
+)
+
+ddk_headers(
+    name = "dsi_hfi_headers",
+    hdrs = glob([
+      "msm/dsi/hfi/*.h",
+    ]),
+    includes = ["msm/dsi/hfi"]
+)
+
+ddk_headers(
+    name = "dsi_headers",
+    hdrs = glob([
+      "msm/dsi/*.h",
+    ]),
+    includes = ["msm/dsi"]
+)
+
+ddk_headers(
+    name = "hdmi_headers",
+    hdrs = glob([
+      "msm/hdmi/*.h",
+    ]),
+    includes = ["msm/hdmi"]
+)
+
+ddk_headers(
+    name = "hfi_headers",
+    hdrs = glob([
+      "msm/hfi/*.h",
+    ]),
+    includes = ["msm/hfi"]
+)
+
+ddk_headers(
+    name = "sde_hfi_headers",
+    hdrs = glob([
+      "msm/sde/hfi/*.h",
+    ]),
+    includes = ["msm/sde/hfi"]
+)
+
+ddk_headers(
+    name = "sde_headers",
+    hdrs = glob([
+      "msm/sde/*.h",
+    ]),
+    includes = ["msm/sde"]
+)
+
+ddk_headers(
+    name = "lsr_headers",
+    hdrs = glob([
+      "lsr/*.h",
+    ]),
+    includes = ["lsr"]
+)
+
+ddk_headers(
+    name = "rotator_headers",
+    hdrs = glob([
+      "rotator/*.h",
+    ]),
+    includes = ["rotator"]
+)
+
+ddk_headers(
+    name = "msm_headers",
+    hdrs = glob([
+      "msm/*.h",
+    ]),
+    includes = ["msm"]
+)
+
+ddk_headers(
+    name = "display_drivers_uapi_headers",
+    hdrs = [ ":linux_includes", ":uapi_headers", ":msm_headers",":dp_headers", ":dsi_hfi_headers", ":dsi_headers",":hfi_headers",":sde_hfi_headers",":sde_headers",":rotator_headers",":hdmi_headers", ":lsr_headers"]
+)
+
+load(":targets/sun.bzl", "define_sun")
+define_sun()
+
+load(":targets/sunvm.bzl", "define_sunvm")
+define_sunvm()
+
+load(":targets/canoevm.bzl", "define_canoevm")
+define_canoevm()
+
+load(":targets/pineapple.bzl", "define_pineapple")
+define_pineapple()
+
+load(":targets/niobe.bzl", "define_niobe")
+define_niobe()
+
+load(":targets/monaco.bzl", "define_monaco")
+define_monaco()
+
+load(":targets/canoe.bzl", "define_canoe")
+define_canoe()
+
+load(":targets/art.bzl", "define_art")
+define_art()
+
+load(":targets/vienna.bzl", "define_vienna")
+define_vienna("redacted_a")
+define_vienna("solvang")
+define_vienna("vienna")
+
+load(":targets/seraph.bzl", "define_seraph")
+define_seraph()
+
+load(":targets/x1p42100.bzl", "define_x1p42100")
+define_x1p42100()
+
+load(":targets/bengal.bzl", "define_bengal")
+define_bengal()
+
+load(":targets/parrot.bzl", "define_parrot")
+define_parrot()
+
+load(":targets/malabar.bzl", "define_malabar")
+define_malabar()

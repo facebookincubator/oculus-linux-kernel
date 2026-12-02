@@ -1,0 +1,16 @@
+/*
+ * Define empty note with label for touch device, allowing all follow-on
+ * assignments to rely on the label @novatek_ts
+ */
+&i2c9 {
+	novatek_ts: novatek@62 {
+	};
+};
+
+#include "redacted_a-redacted_a2000-display.dtsi"
+#include "redacted_a-novatek-touch-common.dtsi"
+
+&novatek_ts {
+	panel = <&dsi_novatek_nt38360_redacted_a_cmd>;
+	novatek,prodID = "8d02";
+};

@@ -1,0 +1,238 @@
+#include <dt-bindings/clock/qcom,gcc-vienna.h>
+#include <dt-bindings/interconnect/qcom,vienna.h>
+#include <dt-bindings/interrupt-controller/arm-gic.h>
+#include <dt-bindings/regulator/qcom,rpmh-regulator-levels.h>
+
+#include "qcom-camera/vienna-camera.dtsi"
+#include "qcom-camera/vienna-camera-sensor.dtsi"
+#include <dt-bindings/msm-camera.h>
+#include <dt-bindings/clock/qcom,gcc-vienna.h>
+
+&tlmm {
+	cam_sensor_front0_irq_active: cam_sensor_front0_irq_active {
+		/* front0 xvs */
+		mux {
+			pins = "gpio98";
+			function = "gpio";
+		};
+
+		config {
+			pins = "gpio98";
+			drive-strength = <2>; /* 2 MA */
+			bias-pull-up;
+		};
+	};
+
+	cam_sensor_front0_irq_suspend: cam_sensor_front0_irq_suspend {
+		/* front0 xvs */
+		mux {
+			pins = "gpio98";
+			function = "gpio";
+		};
+
+		config {
+			pins = "gpio98";
+			drive-strength = <2>; /* 2 MA */
+			bias-pull-up;
+		};
+	};
+};
+
+&cam_cci0 {
+	eeprom0: qcom,eeprom0 {
+		cell-index = <0>;
+		compatible = "qcom,eeprom";
+		cam_vio-supply = <&L11A>;
+		cam_vdig-supply = <&camera0_vdig_ldo>;
+		cam_clk-supply = <&gcc_camss_top_gdsc>;
+		regulator-names = "cam_vio", "cam_vdig", "cam_clk";
+		rgltr-cntrl-support;
+		pwm-switch;
+		rgltr-min-voltage = <1800000 1100000 0>;
+		rgltr-max-voltage = <1800000 1100000 0>;
+		rgltr-load-current = <5560 454290 0>;
+		gpio-no-mux = <0>;
+		pinctrl-names = "cam_default", "cam_suspend";
+		pinctrl-0 = <&cam_sensor_mclk0_active
+			&cam_sensor_active_rst0>;
+		pinctrl-1 = <&cam_sensor_mclk0_suspend
+			&cam_sensor_suspend_rst0>;
+		gpios = <&tlmm 32 0>,
+			<&tlmm 34 0>;
+		gpio-reset = <1>;
+		gpio-req-tbl-num = <0 1>;
+		gpio-req-tbl-flags = <1 0>;
+		gpio-req-tbl-label = "CAMIF_MCLK0",
+				"CAM_RESET0";
+		sensor-mode = <0>;
+		cci-master = <0>;
+		status = "ok";
+		clocks = <&gcc GCC_CAMSS_MCLK0_CLK>;
+		clock-names = "cam_clk";
+		clock-cntl-level = "turbo";
+		clock-rates = <24000000>;
+		/delete-property/ cam_vana-supply;
+	};
+
+	/*FFC*/
+	qcom,cam-sensor0 {
+		cell-index = <0>;
+		compatible = "qcom,cam-sensor";
+		csiphy-sd-index = <0>;
+		sensor-position-roll = <90>;
+		sensor-position-pitch = <0>;
+		sensor-position-yaw = <180>;
+		eeprom-src = <&eeprom0>;
+		front,irq_gpio = <&tlmm 98 1>;
+		cam_vio-supply = <&L11A>;
+		cam_vdig-supply = <&camera0_vdig_ldo>;
+		cam_clk-supply = <&gcc_camss_top_gdsc>;
+		regulator-names = "cam_vio", "cam_vdig", "cam_clk";
+		rgltr-cntrl-support;
+		pwm-switch;
+		rgltr-min-voltage = <1800000 1100000 0>;
+		rgltr-max-voltage = <1800000 1100000 0>;
+		rgltr-load-current = <5560 454290 0>;
+		gpio-no-mux = <0>;
+		pinctrl-names = "cam_default", "cam_suspend";
+		pinctrl-0 = <&cam_sensor_mclk0_active
+			&cam_sensor_active_rst0>;
+		pinctrl-1 = <&cam_sensor_mclk0_suspend
+			&cam_sensor_suspend_rst0>;
+		gpios = <&tlmm 32 0>,
+			<&tlmm 34 0>;
+		gpio-reset = <1>;
+		gpio-req-tbl-num = <0 1>;
+		gpio-req-tbl-flags = <1 0>;
+		gpio-req-tbl-label = "CAMIF_MCLK0",
+				"CAM_RESET0";
+		sensor-mode = <0>;
+		cci-master = <0>;
+		status = "ok";
+		clocks = <&gcc GCC_CAMSS_MCLK0_CLK>;
+		clock-names = "cam_clk";
+		clock-cntl-level = "turbo";
+		clock-rates = <24000000>;
+		/delete-property/ cam_vana-supply;
+		/delete-property/ front,irq_gpio;
+		/* IMX681 die temperature */
+		meta,temp-reg-addr        = <0x04CD>;
+		meta,temp-reg-data-type   = <1>;
+		meta,temp-reg-format      = "sign2compl";
+		meta,temp-en-reg          = <0x04CE>;
+		meta,temp-en-mask         = <0x1>;
+		meta,temp-addr-type       = <2>;
+		meta,temp-data-type       = <1>;
+		meta,temp-poll-ms         = <1000>;
+		meta,temp-scale-num       = <1000>;
+		meta,temp-scale-den       = <1>;
+		meta,temp-offset-mdeg     = <0>;
+	};
+
+	eeprom1: qcom,eeprom1 {
+		cell-index = <1>;
+		compatible = "qcom,eeprom";
+		cam_vio-supply = <&L11A>;
+		cam_vdig-supply = <&L9A>;
+		cam_clk-supply = <&gcc_camss_top_gdsc>;
+		regulator-names = "cam_vio", "cam_vdig", "cam_clk";
+		rgltr-cntrl-support;
+		pwm-switch;
+		rgltr-min-voltage = <1800000 1100000 0>;
+		rgltr-max-voltage = <1800000 1100000 0>;
+		rgltr-load-current = <5560 454290 0>;
+		gpio-no-mux = <0>;
+		pinctrl-names = "cam_default", "cam_suspend";
+		pinctrl-0 = <&cam_sensor_mclk1_active
+			&cam_sensor_active_rst1>;
+		pinctrl-1 = <&cam_sensor_mclk1_suspend
+			&cam_sensor_suspend_rst1>;
+		gpios = <&tlmm 33 0>,
+			<&tlmm 35 0>;
+		gpio-reset = <1>;
+		gpio-req-tbl-num = <0 1>;
+		gpio-req-tbl-flags = <1 0>;
+		gpio-req-tbl-label = "CAMIF_MCLK1",
+				"CAM_RESET1";
+		sensor-mode = <0>;
+		cci-master = <1>;
+		status = "ok";
+		clocks = <&gcc GCC_CAMSS_MCLK1_CLK>;
+		clock-names = "cam_clk";
+		clock-cntl-level = "turbo";
+		clock-rates = <24000000>;
+		/delete-property/ gpio-custom1;
+		/delete-property/ gpio-custom2;
+	};
+
+	qcom,cam-sensor1 {
+		cell-index = <1>;
+		compatible = "qcom,cam-sensor";
+		csiphy-sd-index = <0>;
+		sensor-position-roll = <270>;
+		sensor-position-pitch = <0>;
+		sensor-position-yaw = <0>;
+		eeprom-src = <&eeprom1>;
+		cam_vio-supply = <&L11A>;
+		cam_vdig-supply = <&L9A>;
+		cam_clk-supply = <&gcc_camss_top_gdsc>;
+		regulator-names = "cam_vio", "cam_vdig", "cam_clk";
+		rgltr-cntrl-support;
+		pwm-switch;
+		rgltr-min-voltage = <1800000 1100000 0>;
+		rgltr-max-voltage = <1800000 1100000 0>;
+		rgltr-load-current = <5560 454290 0>;
+		gpio-no-mux = <0>;
+		pinctrl-names = "cam_default", "cam_suspend";
+		pinctrl-0 = <&cam_sensor_mclk1_active
+			&cam_sensor_active_rst1>;
+		pinctrl-1 = <&cam_sensor_mclk1_suspend
+			&cam_sensor_suspend_rst1>;
+		gpios = <&tlmm 33 0>,
+			<&tlmm 35 0>;
+		gpio-reset = <1>;
+		gpio-req-tbl-num = <0 1>;
+		gpio-req-tbl-flags = <1 0>;
+		gpio-req-tbl-label = "CAMIF_MCLK1",
+				"CAM_RESET1";
+		sensor-mode = <0>;
+		cci-master = <1>;
+		status = "ok";
+		clocks = <&gcc GCC_CAMSS_MCLK1_CLK>;
+		clock-names = "cam_clk";
+		clock-cntl-level = "turbo";
+		clock-rates = <24000000>;
+		/delete-property/ gpio-custom1;
+		/delete-property/ gpio-custom2;
+		/* IMX681 die temperature */
+		meta,temp-reg-addr        = <0x04CD>;
+		meta,temp-reg-data-type   = <1>;
+		meta,temp-reg-format      = "sign2compl";
+		meta,temp-en-reg          = <0x04CE>;
+		meta,temp-en-mask         = <0x1>;
+		meta,temp-addr-type       = <2>;
+		meta,temp-data-type       = <1>;
+		meta,temp-poll-ms         = <1000>;
+		meta,temp-scale-num       = <1000>;
+		meta,temp-scale-den       = <1>;
+		meta,temp-offset-mdeg     = <0>;
+	};
+};
+
+&soc {
+	qcom,cam-res-mgr {
+		compatible = "qcom,cam-res-mgr";
+		status = "ok";
+	};
+
+	camera0_vdig_ldo: gpio-regulator@0 {
+		compatible = "regulator-fixed";
+		reg = <0x00 0x00>;
+		regulator-name = "camera0_vdig_ldo";
+		regulator-min-microvolt = <1100000>;
+		regulator-max-microvolt = <1100000>;
+		regulator-enable-ramp-delay = <233>;
+		enable-active-high;
+		gpio = <&tlmm 17 0>;
+	};
+};

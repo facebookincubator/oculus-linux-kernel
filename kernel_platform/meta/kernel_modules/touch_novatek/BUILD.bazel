@@ -1,0 +1,16 @@
+load("//build/kernel/kleaf:kernel.bzl", "ddk_headers")
+load(":define_touch_novatek.bzl", "define_touch_novatek")
+
+package(
+    default_visibility = [
+      "//visibility:public"
+    ],
+)
+
+ddk_headers(
+    name = "touch_novatek_headers",
+    hdrs = glob(["*.h"]),
+    includes = ["include"]
+)
+
+define_touch_novatek()

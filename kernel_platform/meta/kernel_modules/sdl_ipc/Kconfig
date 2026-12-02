@@ -1,0 +1,32 @@
+menuconfig SDL_IPC_REMOTE_WAKE
+	bool "Remote wake service for SDL IPC"
+	help
+	  Ask another subsystem to wake the remote processor, for platforms
+	  where the pad wired to the remote's only wake-capable input is not
+	  owned by the AP.
+
+	  Without this the driver relies on request-rdy-out-gpios alone, which
+	  works only where that pad can itself wake the remote.
+
+	  Whether the service is actually used is still a per-board decision:
+	  a device tree that does not describe one leaves the driver on the
+	  request-rdy-out path regardless of this option.
+
+if SDL_IPC_REMOTE_WAKE
+
+choice
+	prompt "Remote wake provider"
+	default SDL_IPC_REMOTE_WAKE_SW6100
+
+config SDL_IPC_REMOTE_WAKE_SW6100
+	bool "SW6100: SMP2P request to the LPAI coprocessor"
+	help
+	  On SW6100 the wake pad (LPI_TO_MCU_SPARE_IO) belongs to the LPAI
+	  coprocessor. The driver raises an SMP2P bit to ask for the remote to
+	  be kept awake; the coprocessor holds the line and reports back on a
+	  second SMP2P bit once the remote can receive, which the driver waits
+	  for before asserting its own alert.
+
+endchoice
+
+endif # SDL_IPC_REMOTE_WAKE

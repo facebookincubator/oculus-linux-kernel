@@ -1,0 +1,26 @@
+config MSM_SMC_CLIENT_DRIVER
+tristate "Driver support for co-processor communication"
+	bool state;
+      help
+        Create a character device node for user-space communication with the co-processor.
+        Allow a single user-space client to open the device node and communicate.
+        Provide APIs for clients to control and register the co-processor and its subsystem state events.
+
+config MSM_SMC_INTERFACE_CLIENT
+  tristate "Driver for testing SMC Communication driver"
+  help
+    Driver for testing the SMC client driver.
+    Register and listen to the event notifications from the SMC client driver.
+    This driver also includes a device node for user space communication.
+
+config MSM_AM_SHARED_MEM
+  tristate "Driver for wrting Buffer of Data into physical RAM"
+  help
+    Driver for wrting Buffer of Data into physical RAM from client HAL.
+    This driver also includes a device node for writing into physical RAM.
+
+config MSM_WM_SHARED_MEM
+  tristate "Driver for wrting Buffer of Data into physical RAM of WM"
+  help
+    Driver for wrting Buffer of Data into physical RAM of WM from client HAL.
+    This driver also includes a device node for writing into physical RAM.

@@ -1,0 +1,18 @@
+/*
+ * Copyright (c) Qualcomm Technologies, Inc. and/or its subsidiaries.
+ * SPDX-License-Identifier: BSD-3-Clause
+ */
+
+/*
+ * Generic LE overlay for Vienna to apply LE-specific adjustments.
+ * Currently disables I2C8 (which also disables PAT9125 on hardware-1),
+ * and can be extended for additional LE-specific changes in future.
+ */
+
+&glinkpkt_am_rsb {
+	status = "disabled";
+};
+
+&i2c8 {
+	status = "disabled";
+};

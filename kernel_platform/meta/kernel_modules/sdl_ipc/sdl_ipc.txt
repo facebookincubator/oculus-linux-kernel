@@ -1,0 +1,181 @@
+Meta Platforms, Inc SDL (SPI DataLink) device tree binding
+
+The sdl_ipc module implements the SPI DataLink protocol for SPI-based
+communications between two processors. In this documentation, the processor on
+which this driver runs is referred to as "local" and the companion processor is
+referred to as "remote".
+
+SDL consists of one controller and one peripheral processor. As of now, this
+driver only supports operating in controller mode.
+
+The device tree node for an sdl_ipc instance must be a child node of a spi
+controller node. See the kernel's spi-controller.yaml for more general
+documentation of SPI controller child nodes.
+
+Below are the properties supported by the sdl_ipc module specifically:
+
+- compatible:
+	Usage: required
+	Value type: "string"
+	Definition: must be "meta,sdl-ipc"
+
+- devname
+	Usage: optional
+	Value type: "string"
+	Definition: optional unique name for the sdl device
+
+- request-rdy-out-gpios
+	Usage: required
+	Value type: one or more gpio phandles
+	Definition: output gpio(s) to signal to remote processor that the local
+			processor requests to transmit (or is ready to receive
+			transmission). When more than one is listed they are all
+			driven to the same level as a single logical signal.
+
+- qcom,smem-states / qcom,smem-state-names
+	Usage: optional
+	Value type: smem state phandle + <string>
+	Definition: an "sdl-wake" entry names an outbound SMP2P bit used to ask a
+			coprocessor to wake the remote processor on our behalf, for
+			platforms where the pad wired to the remote's wake-capable
+			input is not owned by the AP. The bit is toggled once per
+			wake request; its level carries no meaning. Absent this
+			property, request-rdy-out-gpios is the only signalling path.
+
+- interrupts / interrupt-names
+	Usage: optional
+	Value type: interrupt specifier + <string>
+	Definition: an "sdl-wake-ack" entry names an inbound SMP2P bit, requested
+			for both edges, which the coprocessor raises once the remote
+			processor has been held awake long enough to receive and
+			lowers just before it is allowed to sleep again. When
+			present, request-rdy-out-gpios is not asserted until the bit
+			is seen high, bounded by the sdl_ipc_wake_ack_timeout_ms
+			module parameter (default 20ms), after which it is asserted
+			anyway. After five consecutive timeouts the driver logs an
+			error and stops waiting entirely, signalling without
+			blocking until an ack arrives again. Absent this property,
+			the wake request is fire and forget and the alert goes out
+			immediately.
+
+- request-rdy-in-gpios
+	Usage: required
+	Value type: gpio phandle
+	Definition: input gpio which the remote processor will assert to signal
+			that it requests to transmit (or is ready to receive
+			transmission)
+
+- datalink-mtu-bytes
+	Usage: optional (default 256-byte)
+	Value type: <integer>
+	Definition: customize the maximum transmission unit (in bytes) of the
+			SDL datalink layer. Note that the MTU actually used by
+			the driver will end up being the minimum between this
+			value and the one reported by the remote processor
+			during the initial sync stage.
+
+- transport-task-rt-priority
+	Usage: optional
+	Value type: <integer>
+	Definition: configure the transport layer task's SCHED_FIFO priority.
+
+- session child node(s)
+	Usage: required (at least 1)
+	Value type: child node
+	Definition: Contains details about an SDL session. Note that
+			each of these sessions maps to an rpmsg device.
+	IMPORTANT NOTE: The order in which the sessions are listed DOES matter
+			immensely. SDL does not exchange string-based
+			identifiers for sessions. Instead, sessions use a simple
+			index-based identifier. So make sure the order the
+			sessions are defined in the device tree matches the same
+			order in which they're defined on the remote processor.
+
+	- session-name
+		Usage: required
+		Value type: "string"
+		Definition: unique name for this session (will be used
+				for rpmsg device id)
+
+	- priority
+		Usage: required
+		Value type: <integer>
+		Definition: relative priority level of this session
+				compared to others (higher value =
+				higher priority, up to max of 127)
+
+	- tx-ringbuffer-bytes
+		Usage: optional (default 2048)
+		Value type: <integer>
+		Definition: Size of the session's TX ringbuffer in bytes
+		NOTE: We round up to nearest power of 2 in order to use
+			circ_buf.h performance optimizations.
+
+	- rx-ringbuffer-bytes
+		Usage: optional (default 2048)
+		Value type: <integer>
+		Definition: Size of the session's RX ringbuffer in bytes
+		NOTE: We round up to nearest power of 2 in order to use
+			circ_buf.h performance optimizations.
+
+
+EXAMPLE:
+
+&spi_node {
+	sdl_ipc: meta,sdl-ipc {
+		compatible = "meta,sdl-ipc";
+		status = "okay";
+
+		reg = <0>;
+		spi-max-frequency = <40000000>;
+
+		request-rdy-out-gpios = <&tlmm 43 GPIO_ACTIVE_HIGH>;
+		request-rdy-in-gpios = <&tlmm 19 GPIO_ACTIVE_HIGH>;
+		datalink-mtu-bytes = <256>;
+		transport-task-rt-priority = <1>;
+
+		/* sessions (akin to channels) */
+		session-test00 {
+			session-name = "session-test00";
+			priority = <10>;
+			tx-ringbuffer-bytes = <4000>;
+			rx-ringbuffer-bytes = <2048>;
+		};
+
+		session-test01 {
+			session-name = "session-test01";
+			priority = <20>;
+			tx-ringbuffer-bytes = <2000>;
+			rx-ringbuffer-bytes = <2048>;
+		};
+
+		session-test02 {
+			session-name = "session-test02";
+			priority = <30>;
+			tx-ringbuffer-bytes = <1000>;
+			rx-ringbuffer-bytes = <500>;
+		};
+	};
+};
+
+SYSFS:
+
+Exposed under /sys/kernel/<devname>/ (devname from the "devname" property,
+e.g. /sys/kernel/sdl_ipc_cop/):
+
+- ms_in_desync			Read-only. Milliseconds accumulated in the desynced
+				state: advances by one alert-in timeout period per
+				elapsed timeout, and resets to 0 as soon as the
+				remote answers again. Reads 0 whenever the link is
+				healthy. Time spent in system suspend is not counted.
+
+				Not sysfs_notify()'d -- the value climbs silently, so
+				a reader wanting to act on a threshold must poll.
+
+				Note the timeout is only armed while a request is
+				outstanding, so a remote that is unresponsive on an
+				otherwise idle link reads 0 until something tries to
+				talk to it.
+
+				Only present when the instance has a cop-status GPIO
+				(the attribute shares that feature's sysfs directory).

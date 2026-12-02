@@ -1,0 +1,9 @@
+config LPAI_EVENT
+	tristate "LPAI Event Notifier"
+	default m
+	help
+	  Listens for lpass (ADSP) SSR events and forwards them to userspace
+	  as uevents. LPAI runs as sub-devices of the ADSP, so lpass SSR
+	  maps to LPAI going down/up. Used by DisplayHandoffService to manage
+	  display MCU state on redacted_a devices.
+	  Note: Runtime dependency on rproc_qcom_common.ko (CONFIG_QCOM_RPROC_COMMON=m)

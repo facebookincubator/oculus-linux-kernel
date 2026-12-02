@@ -1,0 +1,7 @@
+config NFC_ST54SPI
+	tristate "ST Microelectronics ST54SPI Secure Element Driver"
+	depends on SPI
+	help
+	  ST Microelectronics ST54SPI Secure Element support via SPI interface.
+	  This driver provides userspace access to the ST54 secure element
+	  through the SPI bus.

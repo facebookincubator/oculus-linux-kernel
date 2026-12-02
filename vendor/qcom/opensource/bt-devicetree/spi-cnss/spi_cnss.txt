@@ -1,0 +1,11 @@
+SPI CNSS driver for BT
+
+-BT protocol driver
+
+Required Properties:
+- compatible: "qcom,spi-cnss"
+
+Example:
+	spi-cnss {
+		compatible = "qcom,spi-cnss";
+	};

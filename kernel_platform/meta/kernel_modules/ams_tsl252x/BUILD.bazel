@@ -1,0 +1,15 @@
+load("//build/kernel/kleaf:kernel.bzl", "ddk_headers")
+load(":ams_tsl2521.bzl", "define_ams_tsl2521")
+
+package(
+    default_visibility = [
+      "//visibility:public"
+    ],
+)
+
+ddk_headers(
+    name = "ams_tsl2521_headers",
+    hdrs = glob(["*.h"]),
+)
+
+define_ams_tsl2521()

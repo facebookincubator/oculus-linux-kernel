@@ -1,0 +1,12 @@
+/*
+ * Copyright (c) Qualcomm Technologies, Inc. and/or its subsidiaries.
+ * SPDX-License-Identifier: BSD-3-Clause
+ */
+
+&glinkpkt_am_rsb {
+	status = "disabled";
+};
+
+&i2c8 {
+	status = "disabled";
+};

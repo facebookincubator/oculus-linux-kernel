@@ -1,0 +1,36 @@
+# SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause)
+%YAML 1.2
+---
+$id: http://devicetree.org/schemas/hfi-core.yaml#
+$schema: http://devicetree.org/meta-schemas/core.yaml#
+
+title: HFI Core
+
+description: |
+  HFI Core implements Linux APIs to initialize, deinitialize, register-for-signal, and
+  overall manage the hfi communication with DCP.
+
+properties:
+  compatible:
+    const: qcom,msm-hfi-core
+
+qcom,enable-ssr:
+  type: boolean
+  description: |
+    Enable DCP SSR (SubSystem Restart) handling in HFI Core. When present,
+    this property enables SSR handling. When absent, SSR is disabled by default.
+
+  qcom,fw-mem-tcm:
+    type: boolean
+    description: |
+      Indicates that the firmware memory region is TCM. When present, qcom_mdt_load_io()
+      is used to load firmware segments via memcpy_toio. When absent, qcom_mdt_load()
+      is used for DDR-backed firmware memory.
+
+examples:
+  - |
+    msm_hfi_core: qcom,hfi-core {
+       compatible = "qcom,msm-hfi-core";
+       status = "ok";
+    };
+...

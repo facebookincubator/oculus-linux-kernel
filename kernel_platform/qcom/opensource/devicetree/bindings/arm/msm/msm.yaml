@@ -1,0 +1,508 @@
+# SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause)
+%YAML 1.2
+---
+$id: http://devicetree.org/schemas/arm/msm/msm.yaml#
+$schema: http://devicetree.org/meta-schemas/core.yaml#
+
+title: Qualcomm Technologies, Inc. MSM
+
+maintainers:
+  - Murali Nalajala <quic_mnalajal@quicinc.com>
+  - Satya Durga Srinivasu Prabhala <quic_satyap@quicinc.com>
+
+description: |
+  MSM uses a combination of DTS and DTSI files to describe the hardware on various
+  SoCs and boards. Typically, a SoC-specific DTSI file describes the devices
+  present on a given SoC, and a board-specific DTSI file describes the devices
+  external to the SoC, although some targets may follow a more simplified
+  approach. Additionally, the SoC-specific DTSI files may further consist of a
+  base chip-specific file and a version-specific DTSI file, to facilitate reuse
+  of device definitions among multiple revisions of the same SoC.
+
+properties:
+  compatible:
+    oneOf:
+      - description: Qualcomm Technologies, Inc. PINEAPPLE PLATFORM
+        items:
+          - enum:
+              - qcom,pineapple-cdp
+              - qcom,cdp
+              - qcom,pineapple-mtp
+              - qcom,mtp
+              - qcom,pineapple-qrd
+              - qcom,qrd
+              - qcom,pineapple-rcm
+              - qcom,rcm
+              - qcom,pineapple-rumi
+              - qcom,rumi
+          - const: qcom,pineapple
+
+      - description: Qualcomm Technologies, Inc. SUN RUMI
+        items:
+          - enum:
+              - qcom,sun-atp
+              - qcom,atp
+              - qcom,sun-cdp
+              - qcom,cdp
+              - qcom,sun-mtp
+              - qcom,mtp
+              - qcom,sun-qrd
+              - qcom,qrd
+              - qcom,sun-rcm
+              - qcom,rcm
+              - qcom,sun-rumi
+              - qcom,rumi
+          - const: qcom,sun
+
+      - description: Qualcomm Technologies, Inc. SUNP RUMI
+        items:
+          - enum:
+              - qcom,sunp-atp
+              - qcom,atp
+              - qcom,sunp-cdp
+              - qcom,cdp
+              - qcom,sunp-mtp
+              - qcom,mtp
+              - qcom,sunp-qrd
+              - qcom,qrd
+              - qcom,sunp-rcm
+              - qcom,rcm
+              - qcom,sunp-hdk
+              - qcom,hdk
+          - const: qcom,sunp
+
+      - description: Qualcomm Technologies, Inc. CANOE RUMI
+        items:
+          - enum:
+              - qcom,canoe-atp
+                qcom,atp
+              - qcom,canoe-cdp
+              - qcom,cdp
+              - qcom,canoe-mtp
+              - qcom,mtp
+              - qcom,canoe-qrd
+              - qcom,qrd
+              - qcom,canoe-rcm
+              - qcom,rcm
+              - qcom,canoe-rumi
+              - qcom,rumi
+          - const: qcom,canoe
+
+      - description: Qualcomm Technologies, Inc. CANOEP RUMI
+        items:
+          - enum:
+              - qcom,canoep-atp
+              - qcom,atp
+              - qcom,canoep-cdp
+              - qcom,cdp
+              - qcom,canoep-mtp
+              - qcom,mtp
+              - qcom,canoep-qrd
+              - qcom,qrd
+              - qcom,canoep-rcm
+              - qcom,rcm
+              - qcom,canoep-hdk
+              - qcom,hdk
+          - const: qcom,canoep
+
+      - description: Qualcomm Technologies, Inc. ALOR
+        items:
+          - enum:
+              - qcom,alor-atp
+              - qcom,atp
+              - qcom,alor-cdp
+              - qcom,cdp
+              - qcom,alor-mtp
+              - qcom,mtp
+              - qcom,alor-qrd
+              - qcom,qrd
+              - qcom,alor-rcm
+              - qcom,rcm
+              - qcom,alor-rumi
+              - qcom,rumi
+          - const: qcom,alor
+
+      - description: Qualcomm Technologies, Inc. ALORP
+        items:
+          - enum:
+              - qcom,alorp-atp
+              - qcom,atp
+              - qcom,alorp-cdp
+              - qcom,cdp
+              - qcom,alorp-mtp
+              - qcom,mtp
+              - qcom,alorp-rcm
+              - qcom,rcm
+          - const: qcom,alorp
+
+      - description: Qualcomm Technologies, Inc. WHALE
+        items:
+          - const: qcom,whale
+
+      - description: Qualcomm Technologies, Inc. WHALEP
+        items:
+          - const: qcom,whalep
+
+      - description: Qualcomm Technologies, Inc. Chora
+        items:
+          - enum:
+              - qcom,chora-atp
+              - qcom,atp
+              - qcom,chora-cdp
+              - qcom,cdp
+              - qcom,chora-mtp
+              - qcom,mtp
+              - qcom,chora-qrd
+              - qcom,qrd
+              - qcom,chora-rcm
+              - qcom,rcm
+              - qcom,chora-rumi
+              - qcom,rumi
+          - const: qcom,chora
+
+      - description: Qualcomm Technologies, Inc. ChoraP
+        items:
+          - enum:
+              - qcom,chorap-atp
+              - qcom,atp
+              - qcom,chorap-cdp
+              - qcom,cdp
+              - qcom,chorap-mtp
+              - qcom,mtp
+              - qcom,chorap-qrd
+              - qcom,qrd
+              - qcom,chorap-rcm
+              - qcom,rcm
+          - const: qcom,chorap
+
+      - description: Qualcomm Technologies, Inc. Bourtzi
+        items:
+          - enum:
+              - qcom,bourtzi-atp
+              - qcom,atp
+              - qcom,bourtzi-cdp
+              - qcom,cdp
+              - qcom,bourtzi-mtp
+              - qcom,mtp
+              - qcom,bourtzi-qrd
+              - qcom,qrd
+              - qcom,bourtzi-rcm
+              - qcom,rcm
+              - qcom,bourtzi-rumi
+              - qcom,rumi
+          - const: qcom,bourtzi
+
+      - description: Qualcomm Technologies, Inc. BourtziP
+        items:
+          - enum:
+              - qcom,bourtzip-atp
+              - qcom,atp
+              - qcom,bourtzip-cdp
+              - qcom,cdp
+              - qcom,bourtzip-mtp
+              - qcom,mtp
+              - qcom,bourtzip-qrd
+              - qcom,qrd
+              - qcom,bourtzip-rcm
+              - qcom,rcm
+          - const: qcom,bourtzip
+
+      - description: Qualcomm Technologies, Inc. Malabar
+        items:
+          - enum:
+              - qcom,malabar-atp
+              - qcom,atp
+              - qcom,malabar-cdp
+              - qcom,cdp
+              - qcom,malabar-mtp
+              - qcom,mtp
+              - qcom,malabar-qrd
+              - qcom,qrd
+              - qcom,malabar-rcm
+              - qcom,rcm
+              - qcom,malabar-rumi
+              - qcom,rumi
+          - const: qcom,malabar
+
+      - description: Qualcomm Technologies, Inc. MalabarP
+        items:
+          - enum:
+              - qcom,malabarp-atp
+              - qcom,atp
+              - qcom,malabarp-cdp
+              - qcom,cdp
+              - qcom,malabarp-mtp
+              - qcom,mtp
+              - qcom,malabarp-qrd
+              - qcom,qrd
+              - qcom,malabarp-rcm
+              - qcom,rcm
+          - const: qcom,malabarp
+
+      - description: Qualcomm Technologies, Inc. PARROT
+        items:
+          - enum:
+              - qcom,parrot-atp
+              - qcom,atp
+              - qcom,parrot-idp
+              - qcom,idp
+              - qcom,parrot-qrd
+              - qcom,qrd
+              - qcom,parrot-rumi
+              - qcom,rumi
+          - const: qcom,parrot
+
+      - description: Qualcomm Technologies, Inc. PARROTP
+        items:
+          - enum:
+              - qcom,parrotp-atp
+              - qcom,atp
+              - qcom,parrotp-idp
+              - qcom,idp
+              - qcom,parrotp-qrd
+              - qcom,qrd
+          - const: qcom,parrotp
+
+      - description: Qualcomm Technologies, Inc. RAVELIN
+        items:
+          - enum:
+              - qcom,ravelin-atp
+              - qcom,atp
+              - qcom,ravelin-idp
+              - qcom,idp
+              - qcom,ravelin-qrd
+              - qcom,qrd
+              - qcom,ravelin-rumi
+              - qcom,rumi
+          - const: qcom,ravelin
+
+      - description: Qualcomm Technologies, Inc. RAVELINP
+        items:
+          - enum:
+              - qcom,ravelinp-atp
+              - qcom,atp
+              - qcom,ravelinp-idp
+              - qcom,idp
+              - qcom,ravelinp-qrd
+              - qcom,qrd
+          - const: qcom,ravelinp
+
+      - description: Qualcomm Technologies, Inc. TUNA
+        items:
+          - enum:
+              - qcom,tuna-rumi
+              - qcom,rumi
+          - const: qcom,tuna
+
+      - description: Qualcomm Technologies, Inc. MONACO
+        items:
+          - enum:
+              - qcom,monaco-atp
+              - qcom,atp
+              - qcom,monaco-idp
+              - qcom,idp
+              - qcom,monaco-wdp
+              - qcom,wdp
+          - const: qcom,monaco
+
+      - description: Qualcomm Technologies, Inc. MONACOP
+        items:
+          - enum:
+              - qcom,monaco-atp
+              - qcom,atp
+              - qcom,monaco-idp
+              - qcom,idp
+              - qcom,monaco-wdp
+              - qcom,wdp
+          - const: qcom,monacop
+
+      - description: Qualcomm Technologies, Inc. VIENNA
+        items:
+          - enum:
+              - qcom,vienna-atp
+              - qcom,atp
+              - qcom,vienna-idp
+              - qcom,idp
+              - qcom,vienna-rcm
+              - qcom,rcm
+              - qcom,vienna-wdp
+              - qcom,wdp
+              - qcom,vienna-wrd
+              - qcom,wrd
+              - qcom,vienna-rumi
+              - qcom,rumi
+          - const: qcom,vienna
+
+      - description: Qualcomm Technologies, Inc. VIENNAP
+        items:
+          - enum:
+              - qcom,viennap-atp
+              - qcom,atp
+              - qcom,viennap-idp
+              - qcom,idp
+              - qcom,viennap-rcm
+              - qcom,rcm
+              - qcom,viennap-wdp
+              - qcom,wdp
+              - qcom,viennap-wrd
+              - qcom,wrd
+          - const: qcom,viennap
+
+      - description: Qualcomm Technologies, Inc. X1E80100
+        items:
+          - enum:
+              - qcom,x1e80100-crd
+              - qcom,crd
+              - qcom,x1e80100-qcb
+              - qcom,qcb
+              - qcom,x1e80100-qcp
+              - qcom,qcp
+          - const: qcom,x1e80100
+
+      - description: Qualcomm Technologies, Inc. X1P42100
+        items:
+          - enum:
+              - qcom,x1p42100-crd
+              - qcom,crd
+          - const: qcom,x1p42100
+
+      - description: Qualcomm Technologies, Inc. sa8155
+        items:
+          - enum:
+              - qcom,sa8155-adp-star
+              - qcom,adp-star
+              - qcom,sa8155-v2-adp-air
+              - qcom,adp-air
+          - const: qcom,sa8155
+
+      - description: Qualcomm Technologies, Inc. sa8155p
+        items:
+          - enum:
+              - qcom,sa8155p-adp-star
+              - qcom,adp-star
+              - qcom,sa8155p-v2-adp-air
+              - qcom,adp-air
+          - const: qcom,sa8155p
+
+      - description: Qualcomm Technologies, Inc. sa8195p
+        items:
+          - enum:
+              - qcom,sa8195p-adp-star
+              - qcom,adp-star
+              - qcom,sa8195p-adp-air
+              - qcom,adp-air
+          - const: qcom,sa8195p
+
+      - description: Qualcomm Technologies, Inc. sa8x97p
+        items:
+          - enum:
+              - qcom,qam
+          - const: qcom,sa8797p
+
+      - description: Qualcomm Technologies, Inc. SECA
+        items:
+          - enum:
+              - qcom,qam
+          - const: qcom,seca
+
+      - description: Qualcomm Technologies, Inc. QUINVM
+        items:
+          - const: qcom,quinvm
+
+      - description: Qualcomm Technologies, Inc. LEMANS
+        items:
+          - const: qcom,lemans
+
+      - description: Qualcomm Technologies, Inc. YUPIK
+        items:
+          - const: qcom,yupik
+
+      - description: Qualcomm Technologies, Inc. YUPIKP
+        items:
+          - const: qcom,yupikp
+
+      - description: Qualcomm Technologies, Inc. YUPIK-IOT
+        items:
+          - enum:
+              - qcom,yupik-iot-idp
+              - qcom,idp
+              - qcom,yupik-iot-qrd
+              - qcom,qrd
+          - const: qcom,yupik-iot
+
+      - description: Qualcomm Technologies, Inc. YUPIKP-IOT
+        items:
+          - enum:
+              - qcom,yupikp-iot-idp
+              - qcom,idp
+              - qcom,yupikp-iot-qrd
+              - qcom,qrd
+          - const: qcom,yupikp-iot
+
+      - description: Qualcomm Technologies, Inc. PIKACHU RUMI
+        items:
+          - enum:
+              - qcom,pikachu-rumi
+              - qcom,rumi
+          - const: qcom,pikachu
+
+      - description: Qualcomm Technologies, Inc. SHIKRA CQM
+        items:
+          - enum:
+              - qcom,shikra-evk
+              - qcom,evk
+              - qcom,shikra-rumi
+              - qcom,rumi
+          - const: qcom,shikra-cqm
+
+      - description: Qualcomm Technologies, Inc. SHIKRA CQS
+        items:
+          - enum:
+              - qcom,shikra-evk
+              - qcom,evk
+          - const: qcom,shikra-cqs
+
+      - description: Qualcomm Technologies, Inc. SHIKRA Lite CQM
+        items:
+          - enum:
+              - qcom,shikra-lite-evk
+              - qcom,evk
+          - const: qcom,shikra-lite-cqm
+
+      - description: Qualcomm Technologies, Inc. SHIKRA Lite CQS
+        items:
+          - enum:
+              - qcom,shikra-lite-evk
+              - qcom,evk
+          - const: qcom,shikra-lite-cqs
+
+      - description: Qualcomm Technologies, Inc. SERAPH
+        items:
+          - enum:
+            - qcom,seraph-atp
+            - qcom.atp
+            - qcom,seraph-idp
+            - qcom,idp
+            - qcom,seraph-rumi
+            - qcom,rumi
+          - const: qcom,seraph
+
+      - description: Qualcomm Technologies, Inc. SERAPHP
+        items:
+          - enum:
+            - qcom,seraphp-atp
+            - qcom.atp
+            - qcom,seraphp-idp
+            - qcom,idp
+            - qcom,seraphp-qar
+            - qcom,qar
+          - const: qcom,seraphp
+
+      - description: Qualcomm Technologies, Inc. Mahua
+        items:
+          - enum:
+              - qcom,mahua-crd
+              - qcom,crd
+          - const: qcom,mahua
+
+additionalProperties: true

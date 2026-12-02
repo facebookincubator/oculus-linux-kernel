@@ -1,0 +1,24 @@
+&soc {
+        mmwave_link: usb-vbus {
+                compatible = "linux,extcon-usb-gpio";
+                vbus-gpio = <&tlmm 25 GPIO_ACTIVE_HIGH>;
+        };
+};
+
+&usb0 {
+        extcon = <&mmwave_link>;
+        dwc3@a600000 {
+                dr_mode = "otg";
+        };
+};
+
+/*
+ * let the battery-charger driver consume the same mmWave-link
+ * extcon (SOC GPIO 25) so it can forward the debug-dock state to the ADSP
+ * battery manager, which caps the charging float voltage at 3.9V on a debug
+ * dock. Shared by redacted_a and solvang (both include this file via
+ * redacted_a-overlay-common.dtsi).
+ */
+&battery_charger {
+        meta,mmwave-link-extcon = <&mmwave_link>;
+};

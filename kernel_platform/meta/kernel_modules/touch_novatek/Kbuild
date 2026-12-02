@@ -1,0 +1,6 @@
+ifneq ($(TARGET_BUILD_VARIANT),user)
+    EXTRA_CFLAGS += -DPROC_FS_FW_DOWNLOAD
+endif
+ccflags-y += -I$(src)
+obj-m			:= touch_nt383xx.o
+touch_nt383xx-m	:= nt383xx.o nt383xx_fw_update.o nt383xx_ext_proc.o nt383xx_mp_ctrlram.o meta_touch_analtyics.o meta_touch_ext_func.o nt383xx_touch_offload.o nt383xx_touch_inject.o

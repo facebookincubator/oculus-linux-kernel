@@ -1,0 +1,16 @@
+load("//build/kernel/kleaf:kernel.bzl", "ddk_headers")
+load(":define_modules.bzl", "define_lpai_event")
+
+package(
+    default_visibility = [
+        "//visibility:public",
+    ],
+)
+
+ddk_headers(
+    name = "lpai_headers",
+    hdrs = glob(["*.h"]),
+    includes = ["include"]
+)
+
+define_lpai_event()

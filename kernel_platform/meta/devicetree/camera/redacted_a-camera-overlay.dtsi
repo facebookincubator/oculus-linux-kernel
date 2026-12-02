@@ -1,0 +1,9 @@
+#include <dt-bindings/clock/qcom,gcc-vienna.h>
+#include <dt-bindings/interconnect/qcom,vienna.h>
+#include <dt-bindings/interrupt-controller/arm-gic.h>
+#include <dt-bindings/regulator/qcom,rpmh-regulator-levels.h>
+
+#include "qcom-camera/vienna-camera.dtsi"
+#include "qcom-camera/vienna-camera-sensor.dtsi"
+
+#include "redacted_a-camera-sensor-overlay.dtsi"

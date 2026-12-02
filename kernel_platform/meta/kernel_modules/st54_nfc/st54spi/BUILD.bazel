@@ -1,0 +1,14 @@
+load(":st54spi.bzl", "define_st54spi")
+
+package(
+    default_visibility = [
+        "//visibility:public"
+    ],
+)
+
+define_st54spi()
+
+exports_files([
+    "st54spi.bzl",
+    "st54spi.c",
+])

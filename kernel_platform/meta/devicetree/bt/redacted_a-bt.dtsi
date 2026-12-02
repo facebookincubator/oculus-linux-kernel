@@ -1,0 +1,20 @@
+#include "qcom-bt/vienna-bt.dtsi"
+
+&tlmm {
+	bt_spi_irq {
+		mux {
+			pins = "gpio16";
+		};
+
+		config {
+			pins = "gpio16";
+		};
+	};
+};
+
+//spi instance
+&spi2_a {
+	spi_cnss {
+		qcom,irq-gpio = <&tlmm 16 0>;
+	};
+};

@@ -1,0 +1,182 @@
+/* Copyright (c) 2022, The Linux Foundation. All rights reserved.
+ *
+ * This program is free software; you can redistribute it and/or modify
+ * it under the terms of the GNU General Public License version 2 and
+ * only version 2 as published by the Free Software Foundation.
+ *
+ * This program is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ * GNU General Public License for more details.
+ */
+
+&mdss_mdp {
+	dsi_novatek_nt38360_redacted_a_cmd: qcom,mdss_dsi_novatek_nt38360_redacted_a_cmd {
+		qcom,mdss-dsi-panel-name =
+			"Novatek command mode dsi panel";
+		qcom,mdss-dsi-panel-type = "dsi_cmd_mode";
+		qcom,ulps-enabled;
+		qcom,mdss-dsi-virtual-channel-id = <0>;
+		qcom,mdss-dsi-stream = <0>;
+		qcom,mdss-dsi-bpp = <24>;
+		qcom,mdss-dsi-color-order = "rgb_swap_rgb";
+		qcom,mdss-dsi-underflow-color = <0xff>;
+		qcom,mdss-dsi-border-color = <0>;
+
+		qcom,dsi-ctrl-num = <0>;
+		qcom,dsi-phy-num = <0>;
+
+		qcom,mdss-dsi-traffic-mode = "burst_mode";
+		qcom,mdss-dsi-lane-map = "lane_map_0123";
+		qcom,mdss-dsi-bllp-eof-power-mode;
+		qcom,mdss-dsi-bllp-power-mode;
+		qcom,mdss-dsi-lane-0-state;
+		qcom,mdss-dsi-dma-trigger = "trigger_sw";
+		qcom,mdss-dsi-mdp-trigger = "none";
+		qcom,mdss-dsi-reset-sequence = <1 10>, <0 4>, <1 10>;
+		qcom,mdss-dsi-te-pin-select = <1>;
+		qcom,mdss-dsi-te-dcs-command = <1>;
+		qcom,mdss-dsi-te-check-enable;
+		qcom,mdss-dsi-te-using-te-pin;
+		qcom,mdss-dsi-t-clk-post = <0x05>;
+		qcom,mdss-dsi-t-clk-pre = <0x11>;
+		qcom,dsi-select-clocks = "pll_byte_clk0", "pll_dsi_clk0";
+
+		qcom,mdss-dsi-bl-pmic-control-type = "bl_ctrl_dcs";
+		qcom,mdss-dsi-bl-min-level = <1>;
+		qcom,mdss-dsi-bl-max-level = <2047>;
+		qcom,mdss-brightness-max-level = <2047>;
+		qcom,mdss-brightness-default-level = <256>;
+
+		/* HBM Mode Configuration - 8-bit internal DBV per mode
+		 *
+		 * Panel internal DBV is 8-bit (0-255) for BOTH Normal and HBM modes:
+		 *
+		 * Normal mode (5-350 nits, 345 nits range):
+		 *   - Input levels: 1-255 (255 levels)
+		 *   - DCS command: 0x51
+		 *   - DBV = input (direct 1:1 mapping)
+		 *   - Resolution: ~1.35 nits/input step
+		 *
+		 * HBM mode (355-2000 nits, 1645 nits range):
+		 *   - Input levels: 256-2041 (effective range)
+		 *   - DCS command: 0x63
+		 *   - DBV = (input - 255) / 7, clamped to 255
+		 *   - Resolution: ~0.92 nits/input step
+		 *   - Input 2042-2047 clamps to DBV 255 (max HBM)
+		 *
+		 * This 11-bit range (0-2047) provides nearly uniform nit step
+		 * across the entire brightness range with minimal
+		 * wasted input values (only 6 values clamp to max).
+		 *
+		 * Sysfs: /sys/class/backlight/panel0-backlight/brightness (0-2047)
+		 */
+		qcom,mdss-dsi-hbm-mode;
+		qcom,mdss-dsi-hbm-min-level = <256>;
+		qcom,mdss-dsi-hbm-set-brightness-cmd = <0x63>;
+
+		//qcom,mdss-dsi-panel-clockrate = <382000000>;
+		qcom,mdss-dsi-display-timings {
+			timing@0 {
+				cell-index = <0>;
+				qcom,mdss-dsi-panel-framerate = <60>;
+				qcom,mdss-dsi-panel-width = <466>;
+				qcom,mdss-dsi-panel-height = <466>;
+				qcom,mdss-dsi-h-front-porch = <4>;
+				qcom,mdss-dsi-h-back-porch = <4>;
+				qcom,mdss-dsi-h-pulse-width = <4>;
+				qcom,mdss-dsi-h-sync-skew = <0>;
+				qcom,mdss-dsi-v-back-porch = <8>;
+				qcom,mdss-dsi-v-front-porch = <8>;
+				qcom,mdss-dsi-v-pulse-width = <8>;
+				qcom,mdss-dsi-h-left-border = <0>;
+				qcom,mdss-dsi-h-right-border = <0>;
+				qcom,mdss-dsi-v-top-border = <0>;
+				qcom,mdss-dsi-v-bottom-border = <0>;
+				qcom,mdss-dsi-panel-clockrate = <368400000>;
+				qcom,mdss-dsi-panel-phy-timings = [00 0B 03 02 10 1C 03
+						03 02 02 04 00 0B 07];
+				qcom,display-topology = <1 0 1>;
+				qcom,default-topology-index = <0>;
+
+				qcom,mdss-dsi-on-command = [
+					05 01 00 00 64 00 02 11 00 /* sleep out */
+					15 01 00 00 00 00 02 FF 10 /* Page Sel */
+					15 01 00 00 00 00 02 35 00 /* TE on */
+					15 01 00 00 00 00 02 FF 21 /* Page Sel Dim Ctrl */
+					15 01 00 00 00 00 02 57 12 //* DIM Step up */
+					15 01 00 00 00 00 02 58 12 //* DIM Step down */
+					39 01 00 00 00 00 05 2A 00 00 01 D1 /* Col. address set */
+					39 01 00 00 00 00 05 2B 00 00 01 D1 /* page address set */
+					15 01 00 00 00 00 02 FF 10 /* Page Sel */
+					15 01 00 00 00 00 02 53 24 /* Dimming speed, normal transition, BL control */
+					15 01 00 00 32 00 02 51 80 /* Default brightness 8-bit: DBV 128 (~200 nits) */
+					05 01 00 00 78 00 02 29 00 /* display on */
+				];
+
+				qcom,mdss-dsi-lp2-command = [
+				];
+
+				qcom,mdss-dsi-nolp-command = [
+					15 01 00 00 00 00 02 FF 10 /* Page Sel */
+					15 01 00 00 00 00 02 38 00 /* Exit idle mode */
+					39 01 00 00 00 00 05 2A 00 00 01 D1 /* Col. address set */
+					39 01 00 00 00 00 05 2B 00 00 01 D1 /* page address set */
+					15 01 00 00 00 00 02 B6 00          /* Panel RAM access */
+					15 01 00 00 00 00 02 B3 33          /* Panel Cmd access */
+				];
+
+				qcom,mdss-dsi-off-command = [
+					05 01 00 00 78 00 02 28 00
+					05 01 00 00 78 00 02 10 00];
+
+				qcom,mdss-dsi-timing-switch-command = [
+					05 01 00 00 00 00 02 38 00
+				];
+				/* HBM mode commands - required for kernel driver to switch panel modes */
+				qcom,mdss-dsi-hbm-on-commands = [
+					15 01 00 00 00 00 02 FF 10 /* Page Sel */
+					15 01 00 00 00 00 02 66 02 /* HBM on */
+				];
+
+				qcom,mdss-dsi-hbm-off-commands = [
+					15 01 00 00 00 00 02 FF 10 /* Page Sel */
+					15 01 00 00 00 00 02 66 00 /* HBM off */
+				];
+
+				qcom,mdss-dsi-on-command-state = "dsi_lp_mode";
+				qcom,mdss-dsi-off-command-state = "dsi_hs_mode";
+				qcom,mdss-dsi-nolp-command-state = "dsi_lp_mode";
+				qcom,mdss-dsi-hbm-on-commands-state = "dsi_hs_mode";
+				qcom,mdss-dsi-hbm-off-commands-state = "dsi_hs_mode";
+			};
+			timing@1 {
+				cell-index = <1>;
+				qcom,mdss-dsi-panel-framerate = <1>;
+				qcom,mdss-dsi-panel-width = <466>;
+				qcom,mdss-dsi-panel-height = <466>;
+				qcom,mdss-dsi-h-front-porch = <4>;
+				qcom,mdss-dsi-h-back-porch = <4>;
+				qcom,mdss-dsi-h-pulse-width = <4>;
+				qcom,mdss-dsi-h-sync-skew = <0>;
+				qcom,mdss-dsi-v-back-porch = <8>;
+				qcom,mdss-dsi-v-front-porch = <8>;
+				qcom,mdss-dsi-v-pulse-width = <8>;
+				qcom,mdss-dsi-h-left-border = <0>;
+				qcom,mdss-dsi-h-right-border = <0>;
+				qcom,mdss-dsi-v-bottom-border = <0>;
+				qcom,mdss-dsi-panel-clockrate = <529991352>;
+				qcom,mdss-dsi-timing-switch-command = [
+					05 01 00 00 00 00 02 39 00
+				];
+				qcom,mdss-dsi-on-command = [
+				];
+				qcom,mdss-dsi-off-command = [
+				];
+				qcom,mdss-dsi-on-command-state = "dsi_lp_mode";
+				qcom,mdss-dsi-off-command-state = "dsi_hs_mode";
+
+			};
+		};
+	};
+};

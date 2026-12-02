@@ -1,0 +1,3 @@
+config MFI_I2C
+    tristate "MFI I2C driver"
+    depends on I2C

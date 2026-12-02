@@ -1,0 +1,35 @@
+headers_src = [
+    "include/uapi/wear/*/**/*.h",
+]
+
+wear_headers_out = [
+	"linux/smc_uclient_driver.h",
+]
+
+wear_kernel_headers_verbose = "--verbose "
+genrule {
+    name: "qti_generate_wear_kernel_headers",
+    tools: ["headers_install.sh",
+            "unifdef"
+    ],
+    tool_files: [
+         "coproc_kernel_headers.py",
+    ],
+    srcs: headers_src,
+    cmd: "python3 -u $(location coproc_kernel_headers.py) " +
+        wear_kernel_headers_verbose +
+        "--header_arch arm64 " +
+        "--gen_dir $(genDir) " +
+        "--wear_include_uapi $(locations include/uapi/wear/*/**/*.h) " +
+        "--unifdef $(location unifdef) " +
+        "--headers_install $(location headers_install.sh)",
+    out: wear_headers_out,
+}
+
+cc_library_headers {
+    name: "qti_wear_kernel_uapi",
+    generated_headers: ["qti_generate_wear_kernel_headers"],
+    export_generated_headers: ["qti_generate_wear_kernel_headers"],
+    vendor: true,
+    recovery_available: true,
+}

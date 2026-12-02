@@ -1,0 +1,164 @@
+package(
+    default_visibility = [
+        "//visibility:public",
+    ],
+)
+
+load("//build/kernel/kleaf:kernel.bzl", "ddk_headers")
+
+ddk_headers(
+    name = "tmecom_kernel_headers",
+    hdrs = [
+        "include/linux/tmelog.h",
+    ],
+    includes = [
+        "include",
+    ],
+)
+
+ddk_headers(
+    name = "smcinvoke_kernel_headers",
+    hdrs = glob([
+        "include/linux/smcinvoke*.h",
+        "include/linux/smci_o*.h",
+        "include/uapi/linux/smcinvoke*.h",
+        "include/linux/IClientE*.h",
+        "include/linux/smci_c*.h",
+        "include/smci/interface/IOpener.h",
+        "include/smci/interface/smci_opener.h",
+        "include/linux/ITrustedCameraDriver.h",
+        "include/linux/CTrustedCameraDriver.h",
+        "include/linux/trusted_camera_driver.h",
+        "include/linux/ctrusted_camera_driver.h",
+    ]),
+    includes = [
+        "include",
+        "include/linux",
+        "linux",
+        "include/uapi/linux",
+    ],
+)
+
+ddk_headers(
+    name = "qseecom_kernel_headers",
+    hdrs = glob([
+        "include/uapi/linux/qseecom.h",
+        "include/uapi/linux/qseecom_api.h",
+        "include/uapi/linux/qseecom_32bit_impl.h",
+        "linux/misc/qseecom_kernel.h",
+        "linux/misc/qseecom_priv.h",
+        "linux/misc/qseecomi.h",
+    ]),
+    includes = ["linux", "include/uapi", "include/uapi/linux"]
+)
+
+ddk_headers(
+    name = "hdcp_qseecom_dlkm",
+    hdrs = glob([
+        ":smcinvoke_kernel_headers",
+        "linux/*.h",
+        "include/linux/*h",
+        "include/smci/uid/*h",
+        "include/smci/interface/*h",
+        "linux/misc/*.h",
+        "config/*.h",
+    ]),
+    includes = [
+        ".",
+        "config",
+        "include",
+        "linux",
+    ],
+)
+
+ddk_headers(
+    name = "hibernate_tzdata_mgr_headers",
+    hdrs = [
+        "include/linux/hibernate_tzdata_mgr.h",
+    ],
+    includes = [
+        "include",
+    ],
+)
+
+ddk_headers(
+    name = "qcedev_local_headers",
+    hdrs = glob([
+        "include/uapi/linux/*.h",
+        "crypto-qti/*.h"
+    ]),
+    includes = ["linux", "include/uapi", "include/uapi/linux", "crypto-qti"]
+)
+
+ddk_headers(
+    name = "smmu_proxy_headers",
+    hdrs = glob([
+        "smmu-proxy/*.h",
+        "smmu-proxy/linux/*.h",
+        "smmu-proxy/include/uapi/linux/*.h"
+    ]),
+    includes = [".", "smmu-proxy"],
+)
+
+ddk_headers(
+    name = "qcedev_fe_local_headers",
+    hdrs = glob([
+        "include/uapi/linux/*.h",
+        "qcedev_fe/*.h"
+    ]),
+    includes = ["linux", "include/uapi", "include/uapi/linux", "qcedev_fe"]
+)
+
+load(":build/pineapple.bzl", "define_pineapple")
+load(":build/blair.bzl", "define_blair")
+load(":build/sun.bzl", "define_sun")
+load(":build/sunvm.bzl", "define_sunvm")
+load(":build/canoevm.bzl", "define_canoevm")
+load(":build/niobe.bzl", "define_niobe")
+load(":build/monaco.bzl", "define_monaco")
+load(":build/pitti.bzl", "define_pitti")
+load(":build/parrot.bzl", "define_parrot")
+load(":build/canoe.bzl", "define_canoe")
+load(":build/hamoa_la.bzl", "define_hamoa_la")
+load(":build/autoghgvm.bzl", "define_autoghgvm")
+load(":build/lahaina.bzl", "define_lahaina")
+load(":build/vienna.bzl", "define_vienna")
+load(":build/qcs610.bzl", "define_qcs610")
+load(":build/autogvm.bzl", "define_autogvm")
+load(":build/bengal.bzl", "define_bengal")
+load(":build/alor-le.bzl", "define_alor_le")
+load(":build/malabar.bzl", "define_malabar")
+load(":build/malabarvm.bzl", "define_malabarvm")
+load(":build/seraph.bzl", "define_seraph")
+load(":build/seraphvm.bzl", "define_seraphvm")
+load(":build/vienna-le.bzl", "define_vienna_le")
+load(":build/shikra.bzl", "define_shikra")
+load(":build/shikravm.bzl", "define_shikravm")
+
+define_pineapple()
+define_blair()
+define_niobe()
+define_monaco()
+define_sun()
+define_sunvm()
+define_canoevm()
+define_pitti()
+define_parrot()
+define_canoe()
+define_hamoa_la()
+define_autoghgvm()
+define_lahaina()
+define_vienna("vienna")
+define_vienna("redacted_a")
+define_vienna("solvang")
+define_qcs610()
+define_autogvm()
+define_bengal()
+define_alor_le()
+define_malabar()
+define_malabarvm()
+define_seraph()
+define_seraphvm()
+define_vienna_le()
+define_shikra()
+define_shikravm()

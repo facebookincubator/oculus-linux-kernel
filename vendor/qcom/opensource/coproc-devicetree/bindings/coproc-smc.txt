@@ -1,0 +1,44 @@
+Qualcomm Technologies, Inc. co-processor SOC Management Unit (SMC) Client Driver
+
+The qcom,smc-client-driver facilitates communication between the application processor (AP) and the co-processor SMC.
+It uses GPIO pins to manage status signals between the two components, ensuring proper synchronization and operation.
+Additionally, it manages power supplies and clock configurations for the co-processor.
+
+Required Properties:
+  - compatible              : This must be "qcom,smc-client-dev".
+  - qcom,smc2ap-status-gpio : GPIO interrupt, input from co-processor.
+  - qcom,ap2smc-status-gpio : GPIO interrupt, output to co-processor.
+  - qcom,pgood-gpio         : GPIO for power good signal.
+  - qcom,resetb-gpio        : GPIO for reset signal.
+  - SWITCH_HV-supply        : Power supply for high voltage switch.
+  - VDD_12_RFA-supply       : Power supply for 12V RF amplifier.
+  - VDD_Px_1p2-supply       : Power supply for 1.2V Px.
+  - VDD_2G_PA-supply        : Power supply for 2G/5G power amplifier.
+  - PMU_IN-supply           : Power supply input for PMU.
+  - clock-names             : Name of the clock, must be "rf_clk2".
+  - clocks                  : Clock source, must be <&rpmcc RPMH_RF_CLK2>.
+
+# Example:
+
+qcom,smc-client-driver {
+	compatible = "qcom,smc-client-dev";
+
+	// Required properties
+	qcom,smc2ap-status-gpio = <&tlmm 76 0>;  // GPIO input from co-processor
+	qcom,ap2smc-status-gpio = <&tlmm 77 0>;  // GPIO output to co-processor
+	qcom,pgood-gpio = <&pm6100_gpios 14 0>;  // GPIO for power good signal
+	qcom,resetb-gpio = <&pm6100_gpios 06 0>; // GPIO for reset signal
+
+	// Power supplies
+	SWITCH_HV-supply = <&pm6100_s1>;    // High voltage switch supply
+	VDD_12_RFA-supply = <&pm6100_s11>;  // 12V RF amplifier supply
+	VDD_Px_1p2-supply = <&pm6100_l19>;  // 1.2V power supply
+	VDD_2G_PA-supply = <&pm6100_l18>;   // 2G/5G power amplifier supply
+	PMU_IN-supply = <&pm6100_s7>;       // PMU input supply
+
+	// Clock configuration
+	clock-names = "rf_clk2";
+	clocks = <&rpmcc RPMH_RF_CLK2>;
+
+	status = "okay";
+};

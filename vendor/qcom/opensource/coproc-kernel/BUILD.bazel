@@ -1,0 +1,36 @@
+
+load("//build/kernel/kleaf:kernel.bzl", "ddk_headers")
+
+package(
+    default_visibility = [
+        "//visibility:public",
+    ],
+)
+
+ddk_headers(
+    name = "wear_uapi_headers",
+    hdrs = glob([
+        "include/uapi/wear/linux/*.h"
+    ]),
+    includes = ["include/uapi/wear/linux"]
+)
+
+ddk_headers(
+    name = "wear_headers",
+    hdrs = glob([
+        "src/*.h"
+    ]),
+    includes = [
+        "src",
+    ],
+)
+
+ddk_headers(
+    name = "weartech-headers",
+    hdrs = [":wear_headers" , ":wear_uapi_headers"],
+)
+
+load(":target.bzl", "define_vienna", "define_redacted_a", "define_solvang")
+define_vienna()
+define_redacted_a()
+define_solvang()

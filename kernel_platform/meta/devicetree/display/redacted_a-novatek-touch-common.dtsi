@@ -1,0 +1,293 @@
+&tlmm {
+	pmx_ts_int_active {
+		ts_int_active: ts_int_active {
+			mux {
+				pins = "gpio40";
+				function = "gpio";
+			};
+
+			config {
+				pins = "gpio40";
+				drive-strength = <8>;
+				bias-pull-up;
+				qcom,apps;
+			};
+		};
+	};
+
+	pmx_ts_int_suspend {
+		ts_int_suspend: ts_int_suspend {
+			mux {
+				pins = "gpio40";
+				function = "gpio";
+			};
+
+			config {
+				pins = "gpio40";
+				drive-strength = <2>;
+				bias-pull-down;
+				qcom,remote;
+			};
+		};
+	};
+
+	pmx_ts_reset_active {
+		ts_reset_active: ts_reset_active {
+			mux {
+				pins = "gpio97";
+				function = "gpio";
+			};
+
+			config {
+				pins = "gpio97";
+				drive-strength = <8>;
+				bias-pull-up;
+				qcom,apps;
+			};
+		};
+	};
+
+	/*
+	 * Renamed from pmx_ts_reset_suspend / ts_reset_suspend so this node does
+	 * NOT share a DT path with vienna-pinctrl.dtsi's ts_reset_suspend
+	 * (gpio114, bias-pull-down, qcom,remote). Reusing that path made the
+	 * overlay merge inject Vienna's pull-down/remote into our node. With a
+	 * distinct path we fully control the suspend config for gpio97, and keep
+	 * the reset pin AP-owned (qcom,apps) so the AP's OUT_INIT_HIGH drive holds
+	 * it de-asserted through offload (see config comment below).
+	 */
+	pmx_ts_reset_suspend_redacted_a {
+		ts_reset_suspend_redacted_a: ts_reset_suspend_redacted_a {
+			mux {
+				pins = "gpio97";
+				function = "gpio";
+			};
+
+			config {
+				pins = "gpio97";
+				drive-strength = <8>;
+				/*
+				 * gpio97 is the active-low touch reset. During offload we
+				 * deliberately keep it owned by the AP (qcom,apps), mirroring
+				 * the active state, instead of handing it to qcom,remote.
+				 * Handing it to the remote drops the AP's OUT_INIT_HIGH drive
+				 * (novatek,reset-gpio, requested GPIOF_OUT_INIT_HIGH) and
+				 * nothing on the remote side holds it high, so the pad falls to
+				 * reset-asserted -> IC dead at i2c 0x01, no INT edges. The MCU
+				 * only needs INT (gpio40) + I2C during offload, not reset
+				 * control, so the AP keeps driving reset de-asserted throughout
+				 * and retains SW-commanded reset capability.
+				 */
+				bias-pull-up;
+				qcom,apps;
+			};
+
+		};
+	};
+
+	pmx_ts_release {
+		ts_release: ts_release {
+			mux {
+				pins = "gpio40", "gpio97", "gpio93";
+				function = "gpio";
+			};
+
+			config {
+				pins = "gpio40", "gpio97", "gpio93";
+				drive-strength = <2>;
+				bias-pull-down;
+			};
+		};
+	};
+
+	pmx_nfc_coex_active {
+		nfc_coex_active: nfc_coex_active {
+			mux {
+				pins = "gpio93";
+				function = "gpio";
+			};
+
+			config {
+				pins = "gpio93";
+				drive-strength = <2>;
+				input-enable;
+				bias-pull-down;
+				qcom,apps;
+			};
+		};
+	};
+
+	pmx_nfc_coex_suspend {
+		nfc_coex_suspend: nfc_coex_suspend {
+			mux {
+				pins = "gpio93";
+				function = "gpio";
+			};
+
+			config {
+				pins = "gpio93";
+				drive-strength = <2>;
+				bias-pull-down;
+				qcom,remote;
+			};
+		};
+	};
+};
+
+&i2c9 {
+	status = "ok";
+};
+
+/*
+ * Novatek device specific configuration
+ */
+&novatek_ts {
+	reg = <0x62>;
+	status = "ok";
+
+	interrupt-parent = <&tlmm>;
+	interrupts = <40 0x2008>;
+	novatek,reset-gpio= <&tlmm 97 0x00>;
+	novatek,irq-gpio = <&tlmm 40 0x00>;
+	novatek,nfc-gpio = <&tlmm 93 0x00>;
+	vcc_i2c-supply = <&L15A>;
+	pinctrl-names = "pmx_ts_active","pmx_ts_suspend","pmx_ts_release";
+	pinctrl-0 = <&ts_int_active &ts_reset_active &nfc_coex_active>;
+	pinctrl-1 = <&ts_int_suspend &ts_reset_suspend_redacted_a &nfc_coex_suspend>;
+	pinctrl-2 = <&ts_release>;
+};
+
+/*
+ * Novatek generic configuration
+ */
+&novatek_ts {
+	compatible = "novatek,NVT-ts";
+	novatek-mp-criteria-nvtpid@0 {
+		#address-cells = <1>;
+		#size-cells = <0>;
+		compatible = "novatek-mp-criteria-nvtpid";
+
+		/* MP Config */
+		IC_X_CFG_SIZE = <7>;
+		IC_Y_CFG_SIZE = <7>;
+		IC_KEY_CFG_SIZE = <0>;
+		X_Channel = <7>;
+		Y_Channel = <7>;
+		AIN_X = <0 1 2 3 4 5 6 7>;
+		AIN_Y = <0 1 2 3 4 5 6 7>;
+		AIN_KEY = <0 1 2 0xFF>;
+
+		/* MP Criteria */
+		PS_Config_Lmt_Short_Rawdata_P = <
+			14008 14008 14008 14008 14008 14008 14008 14008
+			14008 14008 14008 14008 14008 14008 14008 14008
+			14008 14008 14008 14008 14008 14008 14008 14008
+			14008 14008 14008 14008 14008 14008 14008 14008
+			14008 14008 14008 14008 14008 14008 14008 14008
+			14008 14008 14008 14008 14008 14008 14008 14008
+			14008 14008 14008 14008 14008 14008 14008 14008
+			14008 14008 14008 14008 14008 14008 14008 14008
+			14008 14008 14008>;
+
+		PS_Config_Lmt_Short_Rawdata_N = <
+			0 0 0 0 0 0 0 0
+			0 0 0 0 0 0 0 0
+			0 0 0 0 0 0 0 0
+			0 0 0 0 0 0 0 0
+			0 0 0 0 0 0 0 0
+			0 0 0 0 0 0 0 0
+			0 0 0 0 0 0 0 0
+			0 0 0 0 0 0 0 0
+			0 0 0>;
+
+		PS_Config_Lmt_Open_Rawdata_P = <
+			5120 5120 5120 5120 5120 5120 5120 5120
+			5120 5120 5120 5120 5120 5120 5120 5120
+			5120 5120 5120 5120 5120 5120 5120 5120
+			5120 5120 5120 5120 5120 5120 5120 5120
+			5120 5120 5120 5120 5120 5120 5120 5120
+			5120 5120 5120 5120 5120 5120 5120 5120
+			5120 5120 5120 5120 5120 5120 5120 5120
+			5120 5120 5120 5120 5120 5120 5120 5120
+			5120 5120 5120>;
+
+		PS_Config_Lmt_Open_Rawdata_N = <
+			(-511) (-511) (-511) (-511) (-511) (-511) (-511) (-511)
+			(-511) (-511) (-511) (-511) (-511) (-511) (-511) (-511)
+			(-511) (-511) (-511) (-511) (-511) (-511) (-511) (-511)
+			(-511) (-511) (-511) (-511) (-511) (-511) (-511) (-511)
+			(-511) (-511) (-511) (-511) (-511) (-511) (-511) (-511)
+			(-511) (-511) (-511) (-511) (-511) (-511) (-511) (-511)
+			(-511) (-511) (-511) (-511) (-511) (-511) (-511) (-511)
+			(-511) (-511) (-511) (-511) (-511) (-511) (-511) (-511)
+			(-511) (-511) (-511)>;
+
+		PS_Config_Lmt_FW_Rawdata_P = <
+			10000 10000 10000 10000 10000 10000 10000 10000
+			10000 10000 10000 10000 10000 10000 10000 10000
+			10000 10000 10000 10000 10000 10000 10000 10000
+			10000 10000 10000 10000 10000 10000 10000 10000
+			10000 10000 10000 10000 10000 10000 10000 10000
+			10000 10000 10000 10000 10000 10000 10000 10000
+			10000 10000 10000 10000 10000 10000 10000 10000
+			10000 10000 10000 10000 10000 10000 10000 10000
+			10000 10000 10000>;
+
+		PS_Config_Lmt_FW_Rawdata_N = <
+			0 0 0 0 0 0 0 0
+			0 0 0 0 0 0 0 0
+			0 0 0 0 0 0 0 0
+			0 0 0 0 0 0 0 0
+			0 0 0 0 0 0 0 0
+			0 0 0 0 0 0 0 0
+			0 0 0 0 0 0 0 0
+			0 0 0 0 0 0 0 0
+			0 0 0>;
+
+		PS_Config_Lmt_FW_CC_P = <
+			512 512 512 512 512 512 512 512
+			512 512 512 512 512 512 512 512
+			512 512 512 512 512 512 512 512
+			512 512 512 512 512 512 512 512
+			512 512 512 512 512 512 512 512
+			512 512 512 512 512 512 512 512
+			512 512 512 512 512 512 512 512
+			512 512 512 512 512 512 512 512
+			512 512 512>;
+
+		PS_Config_Lmt_FW_CC_N = <
+			0 0 0 0 0 0 0 0
+			0 0 0 0 0 0 0 0
+			0 0 0 0 0 0 0 0
+			0 0 0 0 0 0 0 0
+			0 0 0 0 0 0 0 0
+			0 0 0 0 0 0 0 0
+			0 0 0 0 0 0 0 0
+			0 0 0 0 0 0 0 0
+			0 0 0>;
+
+		PS_Config_Lmt_FW_Diff_P = <
+			300 300 300 300 300 300 300 300
+			300 300 300 300 300 300 300 300
+			300 300 300 300 300 300 300 300
+			300 300 300 300 300 300 300 300
+			300 300 300 300 300 300 300 300
+			300 300 300 300 300 300 300 300
+			300 300 300 300 300 300 300 300
+			300 300 300 300 300 300 300 300
+			300 300 300>;
+
+		PS_Config_Lmt_FW_Diff_N = <
+			(-300) (-300) (-300) (-300) (-300) (-300) (-300) (-300)
+			(-300) (-300) (-300) (-300) (-300) (-300) (-300) (-300)
+			(-300) (-300) (-300) (-300) (-300) (-300) (-300) (-300)
+			(-300) (-300) (-300) (-300) (-300) (-300) (-300) (-300)
+			(-300) (-300) (-300) (-300) (-300) (-300) (-300) (-300)
+			(-300) (-300) (-300) (-300) (-300) (-300) (-300) (-300)
+			(-300) (-300) (-300) (-300) (-300) (-300) (-300) (-300)
+			(-300) (-300) (-300) (-300) (-300) (-300) (-300) (-300)
+			(-300) (-300) (-300)>;
+
+		PS_Config_Diff_Test_Frame = <50>;
+	};
+};

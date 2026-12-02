@@ -1,0 +1,3 @@
+load(":mfi_i2c.bzl", "define_mfi_i2c")
+
+define_mfi_i2c()

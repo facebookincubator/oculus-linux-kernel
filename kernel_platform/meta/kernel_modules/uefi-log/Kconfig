@@ -1,0 +1,2 @@
+config META_UEFI_LOG
+    tristate "Meta UEFI Log Driver"

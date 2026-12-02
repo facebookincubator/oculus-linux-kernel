@@ -1,0 +1,68 @@
+/*
+ * Copyright (c) Qualcomm Technologies, Inc. and/or its subsidiaries.
+ * SPDX-License-Identifier: BSD-3-Clause
+ */
+
+#include <bindings/qcom,audio-ext-clk.h>
+#include <bindings/qcom,lpass-cdc-clk-rsc.h>
+#include <bindings/audio-codec-port-types.h>
+#include <dt-bindings/interrupt-controller/arm-gic.h>
+#include "vienna-lpi.dtsi"
+
+&spf_core_platform  {
+	cdc_pri_mi2s_gpios: pri_mi2s_pinctrl {
+		status = "disabled";
+		compatible = "qcom,msm-cdc-pinctrl";
+		pinctrl-names = "aud_active", "aud_sleep";
+		pinctrl-0 = <&i2s0_sck_active &i2s0_ws_active
+				&i2s0_sd0_active &i2s0_sd1_active>;
+		pinctrl-1 = <&i2s0_sck_sleep &i2s0_ws_sleep
+				&i2s0_sd0_sleep &i2s0_sd1_sleep>;
+		#gpio-cells = <0>;
+	};
+
+	cdc_quat_mi2s_gpios: quat_mi2s_pinctrl {
+		status = "disabled";
+		compatible = "qcom,msm-cdc-pinctrl";
+		pinctrl-names = "aud_active", "aud_sleep";
+		pinctrl-0 = <&lpi_i2s0_sck_active &lpi_i2s0_ws_active
+				&lpi_i2s0_data0_active &lpi_i2s0_data1_active>;
+		pinctrl-1 = <&lpi_i2s0_sck_sleep &lpi_i2s0_ws_sleep
+				&lpi_i2s0_data0_sleep &lpi_i2s0_data1_sleep>;
+		#gpio-cells = <0>;
+	};
+
+	cdc_quin_mi2s_gpios: quin_mi2s_pinctrl {
+		status = "disabled";
+		compatible = "qcom,msm-cdc-pinctrl";
+		pinctrl-names = "aud_active", "aud_sleep";
+		pinctrl-0 = <&lpi_i2s1_sck_active &lpi_i2s1_ws_active
+				&lpi_i2s1_data0_active &lpi_i2s1_data1_active>;
+		pinctrl-1 = <&lpi_i2s1_sck_sleep &lpi_i2s1_ws_sleep
+				&lpi_i2s1_data0_sleep &lpi_i2s1_data1_sleep>;
+		#gpio-cells = <0>;
+	};
+
+	cdc_sen_mi2s_gpios: sen_mi2s_pinctrl {
+		status = "disabled";
+		compatible = "qcom,msm-cdc-pinctrl";
+		pinctrl-names = "aud_active", "aud_sleep";
+		pinctrl-0 = <&lpi_i2s2_sck_active &lpi_i2s2_ws_active
+				&lpi_i2s2_data0_active &lpi_i2s2_data1_active>;
+		pinctrl-1 = <&lpi_i2s2_sck_sleep &lpi_i2s2_ws_sleep
+				&lpi_i2s2_data0_sleep &lpi_i2s2_data1_sleep>;
+		#gpio-cells = <0>;
+	};
+};
+
+&q6codec_core_platform  {
+	vienna_snd: sound {
+		qcom,model = "vienna-snd-card";
+		asoc-codec  = <&stub_codec>;
+		asoc-codec-names = "msm-stub-codec.1";
+		qcom,msm_audio_ssr_devs = <&audio_gpr>, <&q6codec_core_platform>;
+		qcom,mi2s-audio-intf = <0>;
+		qcom,tdm-audio-intf = <0>;
+		//qcom,quat-mi2s-gpios = <&cdc_quat_mi2s_gpios>;
+	};
+};

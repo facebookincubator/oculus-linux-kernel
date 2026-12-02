@@ -1,0 +1,790 @@
+// SPDX-License-Identifier: BSD-3-Clause
+/*
+ * Copyright (c) 2025 Qualcomm Innovation Center, Inc. All rights reserved.
+ */
+
+#include <dt-bindings/gpio/gpio.h>
+#include <dt-bindings/iio/qcom,spmi-adc5-gen4-pmw6100.h>
+#include <dt-bindings/interrupt-controller/irq.h>
+#include <dt-bindings/thermal/thermal_qti.h>
+
+/* For now pretend we are a vienna-wdp */
+#include "audio/qcom-audio/vienna-audio-overlay.dtsi"
+#include "camera/redacted_a-camera-overlay.dtsi"
+#include "gnss/meta-gnss.dtsi"
+#include "st54/redacted_a-edb2.0-plus-st54-ese.dtsi"
+#include "st54/redacted_a-st54-nfc.dtsi"
+#include "redacted_a-mmwave.dtsi"
+#include "wlan/qcom-wlan/vienna-cnss.dtsi"
+
+&tlmm {
+	/*
+	 * Pins 0-3, 14 and 15 were previously in this list, but are used by SE0 and SE8.
+	 * GPIO 104 (LPI_TO_MCU_SPARE_IO) belongs to the LPAI SWM, which drives it as the
+	 * UDL remote-wake line to the Alif; the AP must never claim it.
+	 */
+	qcom,gpios-reserved = <73 74 88 104>;
+
+	/* Pull up the SE1 SPI pins when in the suspend state */
+	/* TODO: find out what other pins to be added here */
+	qupv3_se1_spi_pins {
+		qupv3_se1_spi_sleep {
+			config {
+				bias-pull-up;
+			};
+		};
+	};
+
+	qupv3_se8_2uart_pins: qupv3_se8_2uart_pins {
+		qupv3_se8_2uart_tx_active: qupv3_se8_2uart_tx_active {
+			mux {
+				pins = "gpio14";
+				function = "qup0_se8_l2";
+			};
+			config {
+				pins = "gpio14";
+				drive-strength = <2>;
+				bias-disable;
+			};
+		};
+		qupv3_se8_2uart_rx_active: qupv3_se8_2uart_rx_active {
+			mux {
+				pins = "gpio15";
+				function = "qup0_se8_l3";
+			};
+			config {
+				pins = "gpio15";
+				drive-strength = <2>;
+				bias-disable;
+			};
+		};
+		qupv3_se8_2uart_sleep: qupv3_se8_2uart_sleep {
+			mux {
+				pins = "gpio14", "gpio15";
+				function = "gpio";
+			};
+			config {
+				pins = "gpio14", "gpio15";
+				drive-strength = <2>;
+				bias-pull-down;
+			};
+		};
+	};
+
+	qupv3_se10_2uart_pins: qupv3_se10_2uart_pins {
+		qupv3_se10_2uart_tx_active: qupv3_se10_2uart_tx_active {
+			mux {
+				pins = "gpio21";
+				function = "qup0_se10_l2";
+			};
+			config {
+				pins = "gpio21";
+				drive-strength = <2>;
+				bias-disable;
+			};
+		};
+		qupv3_se10_2uart_rx_active: qupv3_se10_2uart_rx_active {
+			mux {
+				pins = "gpio20";
+				function = "qup0_se10_l3";
+			};
+			config {
+				pins = "gpio20";
+				drive-strength = <2>;
+				bias-disable;
+			};
+		};
+		qupv3_se10_2uart_sleep: qupv3_se10_2uart_sleep {
+			mux {
+				pins = "gpio20", "gpio21";
+				function = "gpio";
+			};
+			config {
+				pins = "gpio20", "gpio21";
+				drive-strength = <2>;
+				bias-pull-down;
+			};
+		};
+	};
+};
+
+&i2c3_b {
+	status = "ok";
+
+	mfi343s00176:mfi343s00176@10 {
+		compatible = "meta,mfi-i2c";
+		reg = <0x10>;
+		status = "ok";
+	};
+
+	redacted_a_battery: redacted_a-battery {
+		compatible = "simple-battery";
+		voltage-min-design-microvolt = <3200000>;
+		voltage-max-design-microvolt = <4200000>;
+		energy-full-design-microwatt-hours = <5290000>;
+		charge-full-design-microamp-hours = <1430000>;
+	};
+
+	ti_bq27z758: ti_bq27z758@55 {
+		status = "ok";
+		compatible = "ti,bq27z758";
+		reg = <0x55>;
+		monitored-battery = <&redacted_a_battery>;
+	};
+};
+
+/* SDL IPC SPI */
+&spi1 {
+	status = "ok";
+
+	/* SDL IPC */
+	sdl_ipc: meta,sdl-ipc {
+		compatible = "meta,sdl-ipc";
+		status = "okay";
+
+		/*
+		 * Avoid dynamic device naming based on arbitrary spi bus
+		 * numbering during init. This will let us supply userspace with
+		 * a consistent name by which to access the relevant rpmsg_ctrl
+		 * device for our endpoints.
+		 */
+		devname = "sdl_ipc_cop";
+
+		reg = <0>;
+		/*
+		 * We're able to run at the full 50MHz on formfactor/NED
+		 * devices. Note that we downclock the EDB's in their overlays
+		 * due to the longer SPI traces causing signal integrity issues
+		 * at high clocks.
+		 *
+		 * NOTE: we are limiting frequency to 10 MHz as a starter
+		 */
+		spi-max-frequency = <10000000>;
+
+		request-rdy-out-gpios = <&tlmm 147 GPIO_ACTIVE_HIGH>;
+		request-rdy-in-gpios = <&tlmm 32 GPIO_ACTIVE_HIGH>;
+
+		/*
+		 * GPIO 104 used to be a second request-rdy-out purely to hit the
+		 * Alif's LPGPIO wake group. That pad now belongs to the SWM, so
+		 * ask the SWM to wake the Alif instead of driving it ourselves.
+		 *
+		 * The SWM holds the line rather than pulsing it, and reports on
+		 * sdl-wake-ack when the Alif has actually been up long enough to
+		 * receive. We must not raise GPIO 147 before that.
+		 */
+		qcom,smem-states = <&sdl_wake_smp2p_out 0>;
+		qcom,smem-state-names = "sdl-wake";
+
+		interrupt-parent = <&sdl_wake_ack_smp2p_in>;
+		interrupts = <0 IRQ_TYPE_EDGE_BOTH>;
+		interrupt-names = "sdl-wake-ack";
+
+		cop-status-in-gpios = <&tlmm 13 GPIO_ACTIVE_HIGH>;
+		soc-status-out-cop-gpios = <&tlmm 12 GPIO_ACTIVE_LOW>;
+		datalink-mtu-bytes = <256>;
+
+		/* have driver re-sync after errors instead of attempting retries */
+		disable-retry-logic;
+
+		/* use realtime scheduler for our state machine thread */
+		transport-task-rt-priority = <1>;
+
+		/* sessions (akin to channels) */
+        // SDL SESSION ID: 0 (0x0000)
+		session-test00 {
+			session-name = "session-test00";
+			priority = <10>;
+			tx-ringbuffer-bytes = <2048>;
+			rx-ringbuffer-bytes = <2048>;
+		};
+
+        // SDL SESSION ID: 1 (0x0001)
+		// PI SERVICE ID: 12
+		session-pi-batch-test {
+			session-name = "session-pi-batch-test";
+			priority = <30>;
+			tx-ringbuffer-bytes = <2048>;
+			rx-ringbuffer-bytes = <2048>;
+		};
+
+        // SDL SESSION ID: 2 (0x0002)
+		session-datax00 {
+			session-name = "session-cop-datax00";
+			priority = <30>;
+			tx-ringbuffer-bytes = <2048>;
+			rx-ringbuffer-bytes = <2048>;
+		};
+
+        // SDL SESSION ID: 3 (0x0003)
+		session-datax01 {
+			session-name = "session-cop-datax01";
+			priority = <30>;
+			tx-ringbuffer-bytes = <2048>;
+			rx-ringbuffer-bytes = <2048>;
+		};
+
+        // SDL SESSION ID: 4 (0x0004)
+		session-datax02 {
+			session-name = "session-cop-datax02";
+			priority = <30>;
+			tx-ringbuffer-bytes = <2048>;
+			rx-ringbuffer-bytes = <2048>;
+		};
+
+        // SDL SESSION ID: 5 (0x0005)
+		session-csc00 {
+			session-name = "session-csc00";
+			priority = <30>;
+			tx-ringbuffer-bytes = <64>;
+			rx-ringbuffer-bytes = <64>;
+		};
+
+        // SDL SESSION ID: 6 (0x0006)
+		// PI SERVICE ID: 109
+		session-emg-device {
+			session-name = "session-emg-device";
+			priority = <30>;
+			tx-ringbuffer-bytes = <1024>;
+			rx-ringbuffer-bytes = <1024>;
+		};
+
+        // SDL SESSION ID: 7 (0x0007)
+		// PI SERVICE ID: 106
+		session-pi-shell {
+			session-name = "session-pi-shell";
+			priority = <30>;
+			tx-ringbuffer-bytes = <512>;
+			rx-ringbuffer-bytes = <512>;
+		};
+
+        // SDL SESSION ID: 8 (0x008)
+		// PI SERVICE ID: 105
+		session-pi-coredump {
+			session-name = "session-pi-coredump";
+			priority = <30>;
+			tx-ringbuffer-bytes = <2048>;
+			rx-ringbuffer-bytes = <2048>;
+		};
+
+        // SDL SESSION ID: 9 (0x0009)
+		// PI SERVICE ID: 1
+		session-pi-test {
+			session-name = "session-pi-test";
+			priority = <30>;
+			tx-ringbuffer-bytes = <2048>;
+			rx-ringbuffer-bytes = <2048>;
+		};
+
+        // SDL SESSION ID: 10 (0x000A)
+		// PI SERVICE ID: 100
+		session-pi-logging {
+			session-name = "session-pi-logging";
+			priority = <30>;
+			tx-ringbuffer-bytes = <2028>;
+			rx-ringbuffer-bytes = <2028>;
+		};
+
+        // SDL SESSION ID: 11 (0x000B)
+		// PI SERVICE ID: 107
+		session-wsf-alif-1 {
+			session-name = "session-wsf-alif-1";
+			priority = <30>;
+			tx-ringbuffer-bytes = <2048>;
+			rx-ringbuffer-bytes = <2048>;
+		};
+
+        // SDL SESSION ID: 12 (0x000C)
+        // PI SERVICE ID: 108
+		session-wsf-alif-2 {
+			session-name = "session-wsf-alif-2";
+			priority = <30>;
+			tx-ringbuffer-bytes = <2048>;
+			rx-ringbuffer-bytes = <2048>;
+		};
+
+        // SDL SESSION ID: 13 (0x000D)
+        // PI SERVICE ID: 99
+		session-pi-temp-test {
+			session-name = "session-pi-temp-test";
+			priority = <30>;
+			tx-ringbuffer-bytes = <2048>;
+			rx-ringbuffer-bytes = <2048>;
+		};
+
+		// SDL SESSION ID: 14 (0x000E)
+		// PI SERVICE ID: 117
+		session-pi-telemetry {
+			session-name = "session-pi-telemetry";
+			priority = <30>;
+			tx-ringbuffer-bytes = <2048>;
+			rx-ringbuffer-bytes = <2048>;
+		};
+
+        // SDL SESSION ID: 15 (0x000F)
+        /* MCUmgr SMP session for firmware upload to Alif */
+		session-smp {
+			session-name = "session-smp";
+			priority = <30>;
+			tx-ringbuffer-bytes = <4096>;
+			rx-ringbuffer-bytes = <4096>;
+		};
+
+		// SDL SESSION ID: 16 (0x0010)
+		session-pi-battery-data {
+			session-name = "session-pi-battery-data";
+			priority = <30>;
+			tx-ringbuffer-bytes = <512>;
+			rx-ringbuffer-bytes = <512>;
+		};
+
+		// SDL SESSION ID: 17 (0x0011)
+		// PI SERVICE ID: 145 (PI_TDB_DEVICE_SPI_SERVICE)
+		session-pi-tdb-alif {
+			session-name = "session-pi-tdb-alif";
+			priority = <30>;
+			tx-ringbuffer-bytes = <2048>;
+			rx-ringbuffer-bytes = <2048>;
+		};
+		// SDL SESSION ID: 18 (0x0012)
+		// PI SERVICE ID: 121 (PI_POWERSTATS_SERVICE)
+		// Ringbuffer size 512 chosen to match the firmware-side SDL buffer
+		//   SDL_SESSION_BUF_DECLARE(soc_ap_afe_pi09, 512)
+		// in the firmware source.
+		// The largest response this session ever carries is a
+		// GET_STATE_RESIDENCY reply from the Alif powerstats service:
+		//   firmware response cap (CONFIG_POWERSTATS_SERVICE_RESPONSE_BUFFER_SIZE) = 384B
+		// + PI on-wire header (pi_transport_header + per-type header)            =  16B
+		// = 400B worst case, rounded up to a 512B power-of-two ring.
+		// Matches the analogous session-pi-battery-data ring (SDL 0x0010, 512/512)
+		// which has the same Unicast/Messaging shape.
+		session-pi-powerstats {
+			session-name = "session-pi-powerstats";
+			priority = <30>;
+			tx-ringbuffer-bytes = <512>;
+			rx-ringbuffer-bytes = <512>;
+		};
+	};
+};
+
+/* Alif CMD_UART Interface */
+&uart8 {
+	compatible = "qcom,msm-geni-serial-hs";
+	pinctrl-0 = <&qupv3_se8_2uart_sleep>;
+	pinctrl-1 = <&qupv3_se8_2uart_tx_active>, <&qupv3_se8_2uart_rx_active>;
+	pinctrl-2 = <&qupv3_se8_2uart_sleep>;
+	pinctrl-3 = <&qupv3_se8_2uart_sleep>;
+
+	status = "ok";
+};
+
+/* Alif SEUART Interface */
+&uart10 {
+	compatible = "qcom,msm-geni-serial-hs";
+	pinctrl-0 = <&qupv3_se10_2uart_sleep>;
+	pinctrl-1 = <&qupv3_se10_2uart_tx_active>, <&qupv3_se10_2uart_rx_active>;
+	pinctrl-2 = <&qupv3_se10_2uart_sleep>;
+	pinctrl-3 = <&qupv3_se10_2uart_sleep>;
+
+	status = "ok";
+};
+
+/* PI GLink Channels */
+&soc {
+	qcom,glinkpkt {
+		qcom,glinkpkt-am-pi-test {
+			qcom,glinkpkt-edge = "am";
+			qcom,glinkpkt-ch-name = "am-pi-test";
+			qcom,glinkpkt-dev-name = "glink_pkt_am_pi_test";
+			qcom,glinkpkt-fragmented-read;
+		};
+		qcom,glinkpkt-am-pi-test-msg {
+			qcom,glinkpkt-edge = "am";
+			qcom,glinkpkt-ch-name = "am-pi-test-msg";
+			qcom,glinkpkt-dev-name = "glink_pkt_am_pi_test_msg";
+			qcom,glinkpkt-fragmented-read;
+		};
+		qcom,glinkpkt-am-pi-log {
+			qcom,glinkpkt-edge = "am";
+			qcom,glinkpkt-ch-name = "am-pi-log";
+			qcom,glinkpkt-dev-name = "glink_pkt_am_pi_log";
+			qcom,glinkpkt-fragmented-read;
+		};
+		qcom,glinkpkt-am-pi-telemetry {
+			qcom,glinkpkt-edge = "am";
+			qcom,glinkpkt-ch-name = "am-pi-telemetry";
+			qcom,glinkpkt-dev-name = "glink_pkt_am_pi_telemetry";
+			qcom,glinkpkt-fragmented-read;
+		};
+		qcom,glinkpkt-am-pi-shell {
+			qcom,glinkpkt-edge = "am";
+			qcom,glinkpkt-ch-name = "am-pi-shell";
+			qcom,glinkpkt-dev-name = "glink_pkt_am_pi_shell";
+			qcom,glinkpkt-fragmented-read;
+		};
+		qcom,glinkpkt-am-pi-uifwk-wup {
+			qcom,glinkpkt-edge = "am";
+			qcom,glinkpkt-ch-name = "am-pi-uifwk-wup";
+			qcom,glinkpkt-dev-name = "glink_pkt_am_uifwk_wup";
+			qcom,glinkpkt-fragmented-read;
+		};
+		qcom,glinkpkt-am-pi-uifwk-wup2 {
+			qcom,glinkpkt-edge = "am";
+			qcom,glinkpkt-ch-name = "am-pi-uifwk-wup2";
+			qcom,glinkpkt-dev-name = "glink_pkt_am_uifwk_wup2";
+			qcom,glinkpkt-fragmented-read;
+		};
+		qcom,glinkpkt-am-pi-display-testapp-service {
+			qcom,glinkpkt-edge = "am";
+			qcom,glinkpkt-ch-name = "am-pi-display-testapp";
+			qcom,glinkpkt-dev-name = "glink_pkt_am_display_testapp";
+			qcom,glinkpkt-fragmented-read;
+		};
+		qcom,glinkpkt-am-pi-displaycontrol {
+			qcom,glinkpkt-edge = "am";
+			qcom,glinkpkt-ch-name = "am-pi-displaycontrol";
+			qcom,glinkpkt-dev-name = "glink_pkt_am_pi_displaycontrol";
+			qcom,glinkpkt-fragmented-read;
+		};
+		qcom,glinkpkt-am-pi-shaihulud {
+			qcom,glinkpkt-edge = "am";
+			qcom,glinkpkt-ch-name = "am-pi-shaihulud";
+			qcom,glinkpkt-dev-name = "glink_pkt_am_pi_shaihulud";
+			qcom,glinkpkt-fragmented-read;
+		};
+		qcom,glinkpkt-wm-pi-shaihulud {
+			qcom,glinkpkt-edge = "wm";
+			qcom,glinkpkt-ch-name = "wm-pi-shaihulud";
+			qcom,glinkpkt-dev-name = "glink_pkt_wm_pi_shaihulud";
+			qcom,glinkpkt-fragmented-read;
+		};
+		qcom,glinkpkt-wm-pi-test {
+			qcom,glinkpkt-edge = "wm";
+			qcom,glinkpkt-ch-name = "wm-pi-test";
+			qcom,glinkpkt-dev-name = "glink_pkt_wm_pi_test";
+			qcom,glinkpkt-fragmented-read;
+		};
+		qcom,glinkpkt-wm-pi-test-msg {
+			qcom,glinkpkt-edge = "wm";
+			qcom,glinkpkt-ch-name = "wm-pi-test-msg";
+			qcom,glinkpkt-dev-name = "glink_pkt_wm_pi_test_msg";
+			qcom,glinkpkt-fragmented-read;
+		};
+		qcom,glinkpkt-wm-pi-log {
+			qcom,glinkpkt-edge = "wm";
+			qcom,glinkpkt-ch-name = "wm-pi-log";
+			qcom,glinkpkt-dev-name = "glink_pkt_wm_pi_log";
+			qcom,glinkpkt-fragmented-read;
+		};
+		qcom,glinkpkt-wm-pi-telemetry {
+			qcom,glinkpkt-edge = "wm";
+			qcom,glinkpkt-ch-name = "wm-pi-telemetry";
+			qcom,glinkpkt-dev-name = "glink_pkt_wm_pi_telemetry";
+			qcom,glinkpkt-fragmented-read;
+		};
+		qcom,glinkpkt-wm-pi-shell {
+			qcom,glinkpkt-edge = "wm";
+			qcom,glinkpkt-ch-name = "wm-pi-shell";
+			qcom,glinkpkt-dev-name = "glink_pkt_wm_pi_shell";
+			qcom,glinkpkt-fragmented-read;
+		};
+		qcom,glinkpkt-wm-wsf-data {
+			qcom,glinkpkt-edge = "wm";
+			qcom,glinkpkt-ch-name = "wsf-data";
+			qcom,glinkpkt-dev-name = "glink_pkt_wm_wsf_data";
+			qcom,glinkpkt-fragmented-read;
+		};
+		qcom,glinkpkt-wm-wsf-util {
+			qcom,glinkpkt-edge = "wm";
+			qcom,glinkpkt-ch-name = "wsf-util";
+			qcom,glinkpkt-dev-name = "glink_pkt_wm_wsf_util";
+			qcom,glinkpkt-fragmented-read;
+		};
+		qcom,glinkpkt-wm-bt-offload {
+			qcom,glinkpkt-edge = "wm";
+			qcom,glinkpkt-ch-name = "wm-bt-offload";
+			qcom,glinkpkt-dev-name = "glink_pkt_wm_bt_offload";
+			qcom,glinkpkt-fragmented-read;
+		};
+		qcom,glinkpkt-am-pi-alscalibration-service {
+			qcom,glinkpkt-edge = "am";
+			qcom,glinkpkt-ch-name = "am-pi-alscalibration";
+			qcom,glinkpkt-dev-name = "glink_pkt_am_alscalibration";
+			qcom,glinkpkt-fragmented-read;
+		};
+		qcom,glinkpkt-am-pi-adaptive-contrast-service {
+			qcom,glinkpkt-edge = "am";
+			qcom,glinkpkt-ch-name = "am-pi-adaptive-contrast";
+			qcom,glinkpkt-dev-name = "glink_pkt_am_adaptive_contrast";
+			qcom,glinkpkt-fragmented-read;
+		};
+		qcom,glinkpkt-am-pi-screen-peeker-service {
+			qcom,glinkpkt-edge = "am";
+			qcom,glinkpkt-ch-name = "am-pi-screen-peeker";
+			qcom,glinkpkt-dev-name = "glink_pkt_am_screen_peeker";
+			qcom,glinkpkt-fragmented-read;
+		};
+		qcom,glinkpkt-disp-ctrl-am {
+			status = "disabled";
+		};
+	};
+
+	/*
+	 * LPAI shared memory with AP. This must match lpai_shmem_mem below.
+	 * Note: address and size may change if QC changes their memory map.
+	 * Check every release carefully to ensure this is still within the PIL region.
+	 */
+	lpai_shmem: lpai-shmem@98580000 {
+		compatible = "meta,lpai-shmem";
+		reg = <0x98580000 0xA00000>;
+		status = "okay";
+	};
+
+	/*
+	 *  Log Buffer with flashboot on sysfs node.
+	 * Note : This interact with the flashboot driver and should not
+	 * be used by any other driver. Modify with care.
+	 * This node is exposed to sysfs as /sys/devices/platform/soc/81ce4000.uefi-log
+	 */
+	uefi_log: uefi-log@81ce4000 {
+		compatible = "meta,uefi-log";
+		reg = <0x81ce4000 0x10000>;
+		status = "okay";
+	 };
+
+
+	/*
+	 * SMP2P sleepstate handler for the AM processor.
+	 * Mirrors qcom,smp2p_sleepstate_wm in vienna.dtsi but targets the
+	 * AM-side phandles added to /soc/qcom,smp2p-am below.
+	 */
+	qcom,smp2p_sleepstate_am {
+		compatible = "qcom,smp2p-sleepstate";
+		qcom,smem-states = <&am_sleepstate_smp2p_out 0>;
+		interrupt-parent = <&am_sleepstate_smp2p_in>;
+		interrupts = <0 0>;
+		label = "am";
+		interrupt-names = "smp2p-sleepstate-in";
+	};
+};
+
+/*
+ * Extend the AM SMP2P node from vienna.dtsi with sleepstate in/out
+ * children. The upstream node has no label, so reference it by path.
+ */
+&{/soc/qcom,smp2p-am} {
+	am_sleepstate_smp2p_out: sleepstate-out {
+		qcom,entry-name = "sleepstate";
+		#qcom,smem-state-cells = <1>;
+	};
+
+	am_sleepstate_smp2p_in: qcom,sleepstate-in {
+		qcom,entry-name = "sleepstate_see";
+		interrupt-controller;
+		#interrupt-cells = <2>;
+	};
+};
+
+/*
+ * Entries used by the SDL driver to ask the SWM to wake the Alif, and to hear
+ * back when it is actually up. The WM SMP2P node in vienna.dtsi has no label
+ * either, so reference it by path.
+ */
+&{/soc/qcom,smp2p-wm} {
+	sdl_wake_smp2p_out: sdl-wake-out {
+		qcom,entry-name = "sdl_wake";
+		#qcom,smem-state-cells = <1>;
+	};
+
+	/*
+	 * Bit 0 is set by the SWM once the wake line has been asserted long
+	 * enough for the Alif to receive, and cleared just before it drops. The
+	 * SDL driver must not raise its own alert until the bit is set.
+	 */
+	sdl_wake_ack_smp2p_in: sdl-wake-ack-in {
+		qcom,entry-name = "sdl_wake_ack";
+		interrupt-controller;
+		#interrupt-cells = <2>;
+	};
+};
+
+&battery_charger {
+	qcom,thermal-mitigation = <500000 300000 200000 100000 30000>;
+	#cooling-cells = <2>;
+	qcom,ship-mode-immediate;
+};
+
+&reserved_memory {
+	/*
+	 * DDR carveout for LPAI shared memory.
+	 */
+	lpai_shmem_mem: lpai_shmem_region@98580000 {
+		no-map;
+		reg = <0x0 0x98580000 0x0 0xA00000>;
+	};
+
+	/*
+	 * Persistent RAM (ramoops/pstore) carveout. Placed at 0xdb1d1000,
+	 * immediately after thermisto_md_toc_region@db1d0000, inside the
+	 * high-memory ramdump/preserved zone (xbl_ramdump, thermisto_ramdump,
+	 * xbl_sc, cpucp, qtee, ...). The bootloader preserves this zone only
+	 * across a panic/ramdump reset (dload cookie set) or a warm reset; a
+	 * clean reboot clears the cookie and cold-resets, so XBL retrains DDR and
+	 * this zone is scrubbed. last_kmsg across a clean reboot is handled by the
+	 * kmsg_snapshot shutdown hook instead. A carveout in normal DDR
+	 * (e.g. ~0x98000000) gets scrubbed on any reset. The standard "ramoops"
+	 * driver mounts this at /sys/fs/pstore
+	 * and exposes console-ramoops, pmsg-ramoops and (after a panic)
+	 * dmesg-ramoops. Must NOT be marked no-map: pstore needs it mapped.
+	 */
+	ramoops_mem: ramoops_region@db1d1000 {
+		compatible = "ramoops";
+		reg = <0x0 0xdb1d1000 0x0 0x200000>;
+		/*
+		 * 4 dmesg slots (1 MB / 0x40000) so back-to-back crashes -- a panic
+		 * then the oops on the boot-after-panic -- don't overwrite each other
+		 *.
+		 */
+		record-size  = <0x40000>;	/* dmesg (oops/panic) records */
+		console-size = <0x80000>;	/* kernel console log */
+		pmsg-size    = <0x80000>;	/* userspace messages (pmsg)  */
+		/*
+		 * No ecc-size: the corruption seen across reset is a torn header
+		 * (structural), not bit flips, so Reed-Solomon cannot correct it, and
+		 * its decode-on-read walked off the carveout and paniced the boot
+		 * after a crash. The read path now bounds-checks the
+		 * header instead.
+		 */
+	};
+
+	/*
+	 * DDR carveout for UEFI log buffer.
+	 */
+	uefi_log_mem: uefi-log-region@81ce4000 {
+		no-map;
+		reg = <0x0 0x81ce4000 0x0 0x10000>;
+	 };
+};
+
+&pmw6100_vadc {
+	pmw6100_xo_therm {
+		reg = <PMW6100_ADC5_GEN4_AMUX_THM1_XO_THERM_100K_PU(0, PMW6100_SID)>;
+		label = "pmw6100_xo_therm_100k_pu";
+		qcom,pre-scaling = <1 1>;
+		qcom,ratiometric;
+		qcom,hw-settle-time = <200>;
+		qcom,adc-tm-type = <1>;
+	};
+};
+
+&soc {
+	/* Camera image-sensor die temperature, published by camera.ko */
+	cam_sensor_therm: cam_sensor_therm {
+		compatible = "meta,cam-sensor-thermal";
+		#thermal-sensor-cells = <1>;
+	};
+};
+
+&thermal_zones {
+	/* Cell is the qcom,cam-sensor cell-index; 0 C means not streaming */
+	rgb-cam0 {
+		polling-delay = <0>;
+		polling-delay-passive = <0>;
+		thermal-sensors = <&cam_sensor_therm 0>;
+	};
+
+	/* XO_THERM */
+	xo-therm {
+		polling-delay-passive = <0>;
+		polling-delay = <0>;
+		thermal-sensors = <&pmw6100_vadc
+				   PMW6100_ADC5_GEN4_AMUX_THM1_XO_THERM_100K_PU(0, PMW6100_SID)>;
+		trips {
+			active-config0 {
+				temperature = <125000>;
+				hysteresis = <1000>;
+				type = "passive";
+			};
+		};
+	};
+
+	/*
+	 * sys-therm-2 = skin (pmw6100 AMUX3). The sensor + base zone are defined
+	 * in qcom/vienna-pmw6100-v{1,2}.dtsi (included just above in the same
+	 * overlay); here we augment that zone with the meta graduated thermal
+	 * mitigation shared by redacted_a AND solvang. Passive trip ladder
+	 * + cooling-maps let the kernel autonomously throttle CPU/GPU before the
+	 * battery 57C shutdown trip, surviving the HAL crash/boot-race that caused
+	 * the thermal reboot. Kept here (not in the QC vienna files) so it is
+	 * meta-owned and applies to both devices in one place. The skin zone's
+	 * governor policy is switched to step_wise at init (init.meta.mitigations.rc).
+	 */
+	sys-therm-2 {
+		polling-delay-passive = <2000>;
+
+		trips {
+			skin_taper0: skin-taper0 {
+				temperature = <48000>;
+				hysteresis = <2000>;
+				type = "passive";
+			};
+
+			skin_taper1: skin-taper1 {
+				temperature = <51000>;
+				hysteresis = <2000>;
+				type = "passive";
+			};
+
+			skin_taper2: skin-taper2 {
+				temperature = <55000>;
+				hysteresis = <2000>;
+				type = "passive";
+			};
+		};
+
+		cooling-maps {
+			skin_cpu_silver {
+				trip = <&skin_taper0>;
+				cooling-device = <&CPU0 0 THERMAL_NO_LIMIT>;
+			};
+
+			skin_cpu_gold {
+				trip = <&skin_taper0>;
+				cooling-device = <&CPU4 0 THERMAL_NO_LIMIT>;
+			};
+
+			skin_gpu {
+				trip = <&skin_taper1>;
+				cooling-device = <&msm_gpu 0 THERMAL_NO_LIMIT>;
+			};
+
+			skin_cpu_gold_park {
+				trip = <&skin_taper2>;
+				cooling-device = <&cpu4_pause 0 1>;
+			};
+		};
+	};
+
+	socd {
+		status = "disabled";
+	};
+};
+
+&{/} {
+	mem-offline {
+		status = "disabled";
+	};
+};
+
+&adsp_pas {
+	firmware-name = "adsp.mdt", "adsp_dtb.mdt";
+	subdev-firmware-name = "lpai_wm.mdt", "lpai_am_p1.mdt";
+};
+
+// Initialize android props node for overlays to add to (product.hardware.sku,
+// hw.deviceid, etc). Shared by all redacted_a and solvang DTBO overlays.
+&firmware {
+	android_props: android {
+		compatible = "android,firmware";
+	};
+};

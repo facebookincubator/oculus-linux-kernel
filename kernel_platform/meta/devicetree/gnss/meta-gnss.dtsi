@@ -1,0 +1,21 @@
+/*
+ * Meta-specific glink channel configurations for GNSS offload debugging
+ */
+
+&soc {
+    qcom,glinkpkt {
+        compatible = "qcom,glinkpkt";
+
+        qcom,glinkpkt-meta-gnss-mpss {
+            qcom,glinkpkt-edge = "mpss";
+            qcom,glinkpkt-ch-name = "meta_gnss_mpss";
+            qcom,glinkpkt-dev-name = "glinkpkt_meta_gnss_mpss";
+        };
+
+        qcom,glinkpkt-meta-gnss-wm {
+            qcom,glinkpkt-edge = "wm";
+            qcom,glinkpkt-ch-name = "meta_gnss_wm";
+            qcom,glinkpkt-dev-name = "glinkpkt_meta_gnss_wm";
+        };
+    };
+};

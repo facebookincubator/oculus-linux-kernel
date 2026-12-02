@@ -1,0 +1,143 @@
+/*
+ * Copyright (c) Qualcomm Technologies, Inc. and/or its subsidiaries.
+ * SPDX-License-Identifier: BSD-3-Clause
+ */
+
+#include <bindings/qcom,audio-ext-clk.h>
+#include <bindings/qcom,gpr.h>
+#include "msm-audio-lpass.dtsi"
+
+&soc {
+
+	spf_core_platform: spf_core_platform {
+		compatible = "qcom,spf-core-platform";
+	};
+
+	lpass_core_hw_vote: vote_lpass_core_hw {
+		compatible = "qcom,audio-ref-clk";
+		qcom,codec-ext-clk-src = <AUDIO_LPASS_CORE_HW_VOTE>;
+		#clock-cells = <1>;
+	};
+
+	lpass_audio_hw_vote: vote_lpass_audio_hw {
+		compatible = "qcom,audio-ref-clk";
+		qcom,codec-ext-clk-src = <AUDIO_LPASS_AUDIO_HW_VOTE>;
+		#clock-cells = <1>;
+	};
+
+	qcom,glinkpkt {
+		compatible = "qcom,glinkpkt";
+
+		qcom,glinkpkt-q6-audio-ctrl {
+			qcom,glinkpkt-edge = "adsp";
+			qcom,glinkpkt-ch-name = "audio_cdc_apps_ar";
+			qcom,glinkpkt-dev-name = "glinkpkt_q6_audio_ctrl";
+		};
+
+		qcom,glinkpkt-apps-q6-ctrl {
+			qcom,glinkpkt-edge = "adsp";
+			qcom,glinkpkt-ch-name = "audio_ipc_apps_ar";
+			qcom,glinkpkt-dev-name = "glinkpkt_apps_q6_ctrl";
+		};
+	};
+
+	q6codec_core_ipc: qcom,q6codec_core_ipc {
+		qcom,glink-channels = "audio_cdc_apps_cc";
+		qcom,intents = <0x2000 2>;
+	};
+
+	q6codec_core_platform: qcom,q6codec_core_platform {
+		compatible = "qcom,q6codec-core-platform";
+		vienna_snd: sound {
+			compatible = "qcom,vienna-asoc-snd";
+			clock-names = "lpass_audio_hw_vote";
+			clocks = <&lpass_audio_hw_vote 0>;
+		};
+	};
+
+};
+
+&remoteproc_adsp_glink {
+	audio_gpr: qcom,gpr {
+		compatible = "qcom,gpr";
+		qcom,glink-channels = "adsp_apps";
+		qcom,intents = <0x200 20>;
+		qcom,ch-sched-rt;
+		reg = <GPR_DOMAIN_ADSP>;
+
+		spf_core {
+			compatible = "qcom,spf_core";
+			reg = <GPR_SVC_ADSP_CORE>;
+		};
+
+		audio-pkt {
+			compatible = "qcom,audio-pkt";
+			qcom,audiopkt-ch-name = "apr_audio_svc";
+			reg = <GPR_SVC_MAX>;
+		};
+
+		audio_prm: q6prm {
+			compatible = "qcom,audio_prm";
+			reg = <GPR_SVC_ASM>;
+		};
+	};
+};
+
+&adsp_loader {
+	status = "ok";
+};
+
+&spf_core_platform {
+	msm_audio_ion: qcom,msm-audio-ion {
+		compatible = "qcom,msm-audio-ion";
+		qcom,smmu-version = <2>;
+		qcom,smmu-enabled;
+		iommus = <&apps_smmu 0x1001 0x0080>, <&apps_smmu 0x1041 0x20>;
+		memory-region = <&audio_resv_region>;
+		qcom,smmu-sid-mask = /bits/ 64 <0xf>;
+		dma-coherent;
+
+		audio_resv_region: audio_resv_region {
+			iommu-addresses = <&msm_audio_ion 0x00000000 0x24000000>,
+				<&msm_audio_ion 0xb0000000 0x50000000>;
+		};
+	};
+
+	msm_audio_ion_cma: qcom,msm-audio-ion-cma {
+		compatible = "qcom,msm-audio-ion-cma";
+	};
+
+	lpi_tlmm: lpi_pinctrl@22360000 {
+		status = "disabled";
+		compatible = "qcom,lpi-pinctrl";
+		reg = <0x22360000 0x0>;
+		qcom,gpios-count = <12>;
+		qcom,slew-reg = <0x22360000 0x0>;
+		gpio-controller;
+		#gpio-cells = <2>;
+		qcom,lpi-offset-tbl = <0x00000000>, <0x00001000>,
+					<0x00002000>, <0x00003000>,
+					<0x00004000>, <0x00005000>,
+					<0x00006000>, <0x00007000>,
+					<0x00008000>, <0x00009000>,
+					<0x0000A000>, <0x0000B000>;
+		qcom,lpi-slew-offset-tbl = <0x0000000B>, <0x0000000B>,
+						<0x0000000B>, <0x0000000B>,
+						<0x0000000B>, <0x0000000B>,
+						<0x0000000B>, <0x0000000B>,
+						<0x0000000B>, <0x0000000B>,
+						<0x0000000B>, <0x0000000B>;
+		qcom,lpi-slew-base-tbl = <0x22360000>, <0x22361000>,
+						<0x22362000>, <0x22363000>,
+						<0x22364000>, <0x22365000>,
+						<0x22366000>, <0x22367000>,
+						<0x22368000>, <0x22369000>,
+						<0x2236A000>, <0x2236B000>;
+
+		clock-names = "lpass_core_hw_vote",
+				"lpass_audio_hw_vote";
+		clocks = <&lpass_core_hw_vote 0>,
+				<&lpass_audio_hw_vote 0>;
+	};
+
+};

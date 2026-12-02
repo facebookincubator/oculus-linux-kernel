@@ -1,0 +1,75 @@
+// SPDX-License-Identifier: BSD-3-Clause
+/*
+ * Copyright (c) 2024 Qualcomm Innovation Center, Inc. All rights reserved.
+ */
+
+/dts-v1/;
+
+#include "qcom/vienna.dtsi"
+#include "display/qcom-display/vienna-sde.dtsi"
+#include "audio/qcom-audio/vienna-audio.dtsi"
+#include "coproc/qcom-coproc/vienna-coproc.dtsi"
+#include "mm/qcom-mm/hfi_core/vienna-hfi-core.dtsi"
+#include "graphics/qcom-graphics/vienna-gpu.dtsi"
+#include "graphics/qcom-graphics/vienna-gpu-pwrlevels.dtsi"
+#include "bt/redacted_a-bt.dtsi"
+#include "data/qcom-data/vienna-ipa.dtsi"
+#include "dsp/qcom-dsp/vienna-dsp.dtsi"
+#include "video/qcom-video/vienna-vidc.dtsi"
+
+/ {
+	model = "Meta Solvang";
+	compatible = "qcom,vienna";
+	qcom,board-id = <0x10024 0x0>;
+	qcom,oem-id = <0x0>;
+};
+
+&qupv3_se3_i2c_sda_active_b {
+	config {
+		qcom,apps;
+		/delete-property/ bias-pull-up;
+		/delete-property/ qcom,i2c_pull;
+		bias-disable;
+	};
+};
+
+&qupv3_se3_i2c_scl_active_b {
+	config {
+		qcom,apps;
+		/delete-property/ bias-pull-up;
+		/delete-property/ qcom,i2c_pull;
+		bias-disable;
+	};
+};
+
+&i2c8 {
+	status = "disabled";
+	/delete-node/ pixart@75;
+};
+
+&i2c9 {
+	/delete-node/ raydium_ts@39;
+};
+
+&pmic_glink_debug {
+	spmi@0 {
+		/delete-node/ pmw6100-debug@0;
+	};
+};
+
+&qupv3_se9_i2c_sleep {
+	mux {
+		pins = "gpio28", "gpio29";
+		function = "gpio";
+	};
+
+	config {
+		pins = "gpio28", "gpio29";
+		drive-strength = <2>;
+		/delete-property/ bias-disable;
+		/delete-property/ output-low;
+		bias-pull-up;
+		output-disable;
+		qcom,remote;
+	};
+};

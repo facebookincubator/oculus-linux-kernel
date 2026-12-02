@@ -1,0 +1,25 @@
+// SPDX-License-Identifier: GPL-2.0
+/*
+ * Overlay for Solvang Proto 1.1 FF. SOL-P-FF1
+ */
+
+/dts-v1/;
+/plugin/;
+
+#include "redacted_a-overlay-common-pmw-v2.dtsi"
+#include "display/redacted_a-redacted_a2000-panel-overlay.dtsi"
+/ {
+        model = "Meta Solvang FF/P1.1.1";
+        compatible = "qcom,vienna-wdp", "qcom,vienna", "qcom,wdp";
+        qcom,board-id = <0x10024 0x0>;
+        qcom,oem-id = <0x42>;
+};
+
+&adsp_pas {
+        firmware-name = "adsp.mdt", "adsp_dtb.mdt", "lpai_wm_edbv0_1.mdt", "lpai_am_p1.mdt";
+};
+
+&android_props {
+  product.hardware.sku = "Solvang FF P1.1.1";
+  hw.deviceid = "P1_FF";
+};

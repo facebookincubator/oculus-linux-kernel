@@ -1,0 +1,24 @@
+config TOUCH_NT383XX
+    tristate "Meta I2C Novatek touch driver"
+    depends on I2C
+
+config NVT_NFC_TOUCH_SUPPRESS
+    bool "Suppress touch events during NFC activity"
+    depends on TOUCH_NT383XX
+    default y
+    help
+      Enable this to suppress touch events when NFC is active.
+      When enabled, the driver listens to NFC coex GPIO interrupts
+      and suppresses touch events while NFC is transmitting to
+      avoid interference.
+
+config TOUCH_OFFLOAD_ENABLE_GLINK
+    bool "Enable GLink touch offload communication with LPAI"
+    depends on TOUCH_NT383XX
+    default n
+    help
+      Enable this to perform GLink IPC communication with the LPAI
+      MCU for touch offload. When enabled, the driver hands off touch
+      control to the MCU during deep sleep via GLink ENTRY/EXIT
+      commands. When disabled, touch offload GLink communication is
+      compiled out.

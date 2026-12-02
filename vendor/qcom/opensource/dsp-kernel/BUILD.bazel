@@ -1,0 +1,82 @@
+# Bazel file for fastrpc
+# Two modules to be exported - fastrpc, cdsp-loader
+
+package(
+    default_visibility = [
+        "//visibility:public",
+    ],
+)
+
+load(":define_modules.bzl", "define_modules", "define_vm_modules")
+
+define_modules("pineapple", "consolidate", "no")
+
+define_modules("pineapple", "gki", "no")
+
+define_modules("blair", "consolidate", "no")
+
+define_modules("blair", "gki", "no")
+
+define_modules("sun", "consolidate", "no")
+
+define_modules("sun", "perf", "no")
+
+define_vm_modules("sun-tuivm", "debug-defconfig")
+define_vm_modules("sun-oemvm", "debug-defconfig")
+
+define_vm_modules("sun-tuivm", "defconfig")
+define_vm_modules("sun-oemvm", "defconfig")
+
+define_modules("tuna", "consolidate", "no")
+
+define_modules("tuna", "perf", "no")
+
+define_modules("kera", "consolidate", "no")
+
+define_modules("kera", "perf", "no")
+
+define_modules("niobe", "consolidate", "no")
+
+define_modules("niobe", "gki", "no")
+
+define_modules("monaco", "consolidate", "no")
+
+define_modules("monaco", "gki", "no")
+
+define_modules("monaco", "perf", "no")
+
+define_modules("parrot", "consolidate", "no")
+
+define_modules("parrot", "gki", "no")
+
+define_modules("canoe", "perf", "no")
+
+define_modules("canoe", "consolidate", "no")
+
+define_vm_modules("canoe-tuivm", "debug-defconfig")
+define_vm_modules("canoe-oemvm", "debug-defconfig")
+
+define_vm_modules("canoe-tuivm", "defconfig")
+define_vm_modules("canoe-oemvm", "defconfig")
+
+
+define_modules("seraph", "consolidate", "yes")
+
+define_modules("seraph", "gki", "yes")
+
+define_modules("redacted_a", "perf", "no")
+
+define_modules("redacted_a", "consolidate", "no")
+
+define_modules("solvang", "perf", "no")
+
+define_modules("solvang", "consolidate", "no")
+
+define_modules("vienna", "perf", "no")
+
+define_modules("vienna", "consolidate", "no")
+
+define_modules("vienna-le", "debug-defconfig", "no")
+
+define_modules("vienna-le", "defconfig", "no")
+

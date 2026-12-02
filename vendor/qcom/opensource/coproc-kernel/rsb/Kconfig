@@ -1,0 +1,38 @@
+config RSB_RPMSG
+    tristate "RSB RPMSG support for inter-processor communication"
+    help
+      Enables IPC support between the main processor and a remote processor
+      using RPMSG for the RSB (Rotate Side Button) interface.
+
+      This driver notifies the RSB core when the GLINK channel is opened
+      by the remote processor. It does not maintain a state machine.
+
+      The driver is probed when the remote processor opens the channel,
+      and it is removed when the channel is closed. During system suspend,
+      it also informs the remote processor to take control of the RSB sensor.
+
+config INPUT_PIXART_OTS_PAT9401_SWITCH
+    tristate "PixArt PAT9401 Rotating Switch driver"
+    depends on INPUT && I2C && GPIOLIB
+    help
+        Enable rotate side button (RSB) functionality with the
+        I2C-based Optical Tracking Sensor (OTS) PAT9401.
+
+    Say Y to enable support for the PixArt OTS pat9401
+    rotating switch driver.
+    If unsure, say N.
+    To compile this driver as a module, choose M here: the
+    module will be called ots_pat9401.
+
+config RSB_OFFLOAD
+    tristate "RSB Offload support for PixArt PAT9401"
+    depends on RSB_RPMSG
+    help
+        Enables offload support for the PixArt PAT9401 rotating switch
+        using the RSB (Rotate Side Button) interface over RPMSG transport.
+
+        This module provides APIs used by the PAT9401 input driver to
+        communicate with a remote processor via the GLINK channel.
+
+      Say Y or M if you want to enable offload messaging support for
+      PAT9401 using the RSB RPMSG backend.

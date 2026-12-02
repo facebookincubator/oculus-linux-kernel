@@ -1,0 +1,114 @@
+// SPDX-License-Identifier: BSD-3-Clause
+/*
+ * Copyright (c) 2025 Meta Platforms, Inc. All rights reserved.
+ */
+
+#include <dt-bindings/clock/qcom,rpmh.h>
+
+&i2c3_b {
+    status = "ok";
+    st21nfc: st21nfc@8 {
+        compatible = "st,st21nfc";
+        reg = <0x8>;
+        irq-gpios = <&tlmm 89 GPIO_ACTIVE_HIGH>;
+        reset-gpios = <&tlmm 6 GPIO_ACTIVE_HIGH>;
+        clkreq-gpios = <&pmw6100_gpios 15 GPIO_ACTIVE_HIGH>;
+        interrupt-parent = <&tlmm>;
+        st,clk-src = "LNBBCLK3";
+        st,clk_pinctrl;
+        interrupts = <89 0>;
+        interrupt-names = "nfc_irq";
+        pinctrl-names = "nfc_active", "nfc_suspend";
+        pinctrl-0 = <&nfc_int_active &nfc_clk_default>;
+        pinctrl-1 = <&nfc_int_suspend>;
+        clocks = <&rpmhcc RPMH_LN_BB_CLK3>;
+        clock-names = "nfc_ref_clk";
+        status = "ok";
+    };
+};
+
+&spi0 {
+    status = "ok";
+    st54spi: st54spi@0 {
+        compatible = "st,st54spi";
+        reg = <0>;
+        spi-max-frequency = <1000000>;
+        /* gpio used as SE_PWR_REQ or SE_nRESET */
+        gpio-power_nreset-std = <&tlmm 22 GPIO_ACTIVE_HIGH>;
+        /* Power management mode: none, ST54H (default), ST54J */
+        power_mode = "ST54J";
+        status = "ok";
+    };
+};
+
+&tlmm {
+        nfc {
+                nfc_int_active: nfc_int_active {
+                        /* active state */
+                        mux {
+                                /* GPIO 41: NFC Read Interrupt */
+                                pins = "gpio89";
+                                function = "gpio";
+                        };
+
+                        config {
+                                pins = "gpio89";
+                                drive-strength = <2>; /* 2 MA */
+                                bias-pull-up;
+                        };
+                };
+
+                nfc_int_suspend: nfc_int_suspend {
+                        /* sleep state */
+                        mux {
+                                /* GPIO 41: NFC Read Interrupt */
+                                pins = "gpio89";
+                                function = "gpio";
+                        };
+
+                        config {
+                                pins = "gpio89";
+                                drive-strength = <2>; /* 2 MA */
+                                bias-pull-up;
+                        };
+                };
+
+                nfc_enable_active: nfc_enable_active {
+                        mux {
+                                pins = "gpio23", "gpio22";
+                                function = "gpio";
+                        };
+
+                        config {
+                                pins = "gpio23", "gpio22";
+                                drive-strength = <2>; /* 2 MA */
+                                bias-pull-up;
+                        };
+                };
+
+                nfc_enable_suspend: nfc_enable_suspend {
+                        mux {
+                                pins = "gpio23", "gpio22";
+                                function = "gpio";
+                        };
+
+                        config {
+                                pins = "gpio23", "gpio22";
+                                drive-strength = <2>; /* 2 MA */
+                                bias-disable;
+                        };
+                };
+        };
+};
+
+&pmw6100_gpios {
+        nfc_clk {
+                nfc_clk_default: nfc_clk_default {
+                        pins = "gpio15";
+                        function = "normal";
+                        input-enable;
+                        power-source = <1>;
+                };
+        };
+};
+

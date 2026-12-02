@@ -1,0 +1,87 @@
+&tlmm {
+	cam_sensor_front0_irq_active: cam_sensor_front0_irq_active {
+		/* front0 xvs */
+		mux {
+			pins = "gpio98";
+			function = "gpio";
+		};
+
+		config {
+			pins = "gpio98";
+			drive-strength = <2>; /* 2 MA */
+			bias-pull-up;
+		};
+	};
+
+	cam_sensor_front0_irq_suspend: cam_sensor_front0_irq_suspend {
+		/* front0 xvs */
+		mux {
+			pins = "gpio98";
+			function = "gpio";
+		};
+
+		config {
+			pins = "gpio98";
+			drive-strength = <2>; /* 2 MA */
+			bias-pull-up;
+		};
+	};
+};
+
+&cam_cci0 {
+	/*FFC*/
+	qcom,cam-sensor0 {
+		cell-index = <0>;
+		compatible = "qcom,cam-sensor";
+		csiphy-sd-index = <0>;
+		sensor-position-roll = <270>;
+		sensor-position-pitch = <0>;
+		sensor-position-yaw = <0>;
+		eeprom-src = <&eeprom0>;
+		front,irq_gpio = <&tlmm 98 1>;
+		cam_vio-supply = <&L11A>;
+		cam_vana-supply = <&L23A>;
+		cam_vdig-supply = <&L9A>;
+		cam_clk-supply = <&gcc_camss_top_gdsc>;
+		regulator-names = "cam_vio", "cam_vana", "cam_vdig", "cam_clk";
+		rgltr-cntrl-support;
+		pwm-switch;
+		rgltr-min-voltage = <1800000 2800000 1100000 0>;
+		rgltr-max-voltage = <1800000 2800000 1100000 0>;
+		rgltr-load-current = <5560 77860 454290 0>;
+		gpio-no-mux = <0>;
+		pinctrl-names = "cam_default", "cam_suspend";
+		pinctrl-0 = <&cam_sensor_mclk1_active
+			     &cam_sensor_active_rst1
+			     &cam_sensor_front0_irq_active>;
+		pinctrl-1 = <&cam_sensor_mclk1_suspend
+			     &cam_sensor_suspend_rst1
+			     &cam_sensor_front0_irq_suspend>;
+		gpios = <&tlmm 33 0>,
+			<&tlmm 35 0>;
+		gpio-reset = <1>;
+		gpio-req-tbl-num = <0 1>;
+		gpio-req-tbl-flags = <1 0>;
+		gpio-req-tbl-label = "CAMIF_MCLK1",
+				     "CAM_RESET1";
+		sensor-mode = <0>;
+		cci-master = <1>;
+		status = "ok";
+		clocks = <&gcc GCC_CAMSS_MCLK1_CLK>;
+		clock-names = "cam_clk";
+		clock-cntl-level = "turbo";
+		clock-rates = <24000000>;
+		/* IMX681 die temperature */
+		meta,temp-reg-addr        = <0x04CD>;
+		meta,temp-reg-data-type   = <1>;
+		meta,temp-reg-format      = "sign2compl";
+		meta,temp-en-reg          = <0x04CE>;
+		meta,temp-en-mask         = <0x1>;
+		meta,temp-addr-type       = <2>;
+		meta,temp-data-type       = <1>;
+		meta,temp-poll-ms         = <1000>;
+		meta,temp-scale-num       = <1000>;
+		meta,temp-scale-den       = <1>;
+		meta,temp-offset-mdeg     = <0>;
+	};
+};

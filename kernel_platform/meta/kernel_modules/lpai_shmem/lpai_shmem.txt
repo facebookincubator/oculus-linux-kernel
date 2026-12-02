@@ -1,0 +1,45 @@
+Meta Platforms, Inc LPAI Shared Memory device tree binding
+
+The lpai_shmem module provides a character device interface for userspace to
+mmap a shared memory region used for communication with the LPAI (Low Power AI)
+subsystem. This allows userspace applications to directly access the shared
+memory buffer for efficient data exchange with the LPAI processor.
+
+The driver creates a /dev/uioX character device that supports mmap
+operations to map the physical shared memory region into userspace.
+See: https://www.kernel.org/doc/html/v4.14/driver-api/uio-howto.html
+
+In the future this driver can be improved by allowing users to pass
+in a name for each device via the devicetree or to add named memory
+regions as part of a single device.
+
+Below are the properties supported by the lpai_shmem module:
+
+- compatible:
+	Usage: required
+	Value type: "string"
+	Definition: must be "meta,lpai-shmem"
+
+- reg:
+	Usage: required
+	Value type: <prop-encoded-array>
+	Definition: physical address and size of the shared memory region.
+			The first cell is the physical base address and the
+			second cell is the size in bytes.
+
+- status:
+	Usage: optional
+	Value type: "string"
+	Definition: standard device tree status property. Set to "okay" to
+			enable the device or "disabled" to disable it.
+
+
+EXAMPLE:
+
+/ {
+	lpai_shmem: lpai-shmem@98580000 {
+		compatible = "meta,lpai-shmem";
+		reg = <0x98580000 0x100000>;
+		status = "okay";
+	};
+};

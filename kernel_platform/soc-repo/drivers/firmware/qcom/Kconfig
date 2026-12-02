@@ -1,0 +1,107 @@
+# SPDX-License-Identifier: GPL-2.0-only
+#
+# For a description of the syntax of this configuration file,
+# see Documentation/kbuild/kconfig-language.rst.
+#
+
+menu "Qualcomm firmware drivers"
+
+config QCOM_SCM
+	select QCOM_TZMEM
+	tristate
+
+config QCOM_TZMEM_FFA
+	bool "QCOM TZMEM FFA support"
+	depends on QCOM_TZMEM && ARM_FFA_TRANSPORT
+	default n
+	help
+	  This option enables support for QCOM TZMEM FFA.
+
+	  This feature config enable FFA support in qcom_tzmem driver.
+	  Please note, FFA memory sharing is different aspect compared to older
+	  older method of plugging feature via scm calls.
+	  With this, traditional method of memory sharing will be replaced with
+	  FFA based implementation.
+
+config QTEE_SHM_BRIDGE
+	bool "QTI TEE shared memory bridge"
+	depends on QCOM_SCM && QCOM_TZMEM
+	default y if QCOM_SCM
+	help
+	  QTEE shared memory bridge driver provides kernel APIs to share
+	  memory between trustzone & other VMs through shared memory bridge.
+	  It allows kernel clients to create bridge, delete bridge, and do
+	  memory sub-allocation and free from the default kernel bridge
+	  created by bridge driver.
+
+config QCOM_SCM_DOWNLOAD_MODE_DEFAULT
+	bool "Qualcomm download mode enabled by default"
+	depends on QCOM_SCM
+	help
+	  A device with "download mode" enabled will upon an unexpected
+	  warm-restart enter a special debug mode that allows the user to
+	  "download" memory content over USB for offline postmortem analysis.
+	  The feature can be enabled/disabled on the kernel command line.
+
+	  Say Y here to enable "download mode" by default.
+
+config QCOM_QSEECOM
+	bool "Qualcomm QSEECOM interface driver"
+	depends on QCOM_SCM=y
+	select AUXILIARY_BUS
+	help
+	  Various Qualcomm SoCs have a Secure Execution Environment (SEE) running
+	  in the Trust Zone. This module provides an interface to that via the
+	  QSEECOM mechanism, using SCM calls.
+
+	  The QSEECOM interface allows, among other things, access to applications
+	  running in the SEE. An example of such an application is 'uefisecapp',
+	  which is required to access UEFI variables on certain systems. If
+	  selected, the interface will also attempt to detect and register client
+	  devices for supported applications.
+
+	  Select Y here to enable the QSEECOM interface driver.
+
+config QCOM_QSEECOM_UEFISECAPP
+	bool "Qualcomm SEE UEFI Secure App client driver"
+	depends on QCOM_QSEECOM
+	depends on EFI
+	help
+	  Various Qualcomm SoCs do not allow direct access to EFI variables.
+	  Instead, these need to be accessed via the UEFI Secure Application
+	  (uefisecapp), residing in the Secure Execution Environment (SEE).
+
+	  This module provides a client driver for uefisecapp, installing efivar
+	  operations to allow the kernel accessing EFI variables, and via that also
+	  provide user-space with access to EFI variables via efivarfs.
+
+	  Select Y here to provide access to EFI variables on the aforementioned
+	  platforms.
+
+config QCOM_SCM_SMCI
+	tristate "Qualcomm SMC Invoke Support"
+	depends on QCOM_SCM
+	depends on QCOM_SI_CORE
+	help
+	  Various Qualcomm SoCs have a Trusted Execution Environment (TEE) running
+	  in the Trust Zone. This module provides an interface to that via the
+	  capability based object invocation, using SI-CORE.
+
+	  Enable SCM_SMCI driver which supports capability based secure
+	  communication between QTEE and VM. Using SCM_SMCI, kernel can
+	  issue calls to QTEE or TAs to request a service or exposes services
+	  to QTEE and TAs. The SCM_SMCI implements the necessary marshaling of
+	  messages with QTEE.
+
+config PKVM_SECURE_MEMORY_MANAGER
+	tristate "PKVM SecureMemory Manager"
+	help
+	  This driver implements secure memory management for protected KVM
+	  (pKVM) on Qualcomm platforms. It queries TrustZone for secure memory
+	  region descriptors and loads an EL2 module to unmap those secure
+	  regions from the Host stage-2 page tables, preventing host access to
+	  hypervisor-protected memory.
+
+source "$(KCONFIG_EXT_PREFIX)drivers/firmware/qcom/si_core/Kconfig"
+
+endmenu

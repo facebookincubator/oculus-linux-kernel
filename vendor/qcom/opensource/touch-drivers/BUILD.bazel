@@ -1,0 +1,124 @@
+load("//build/kernel/kleaf:kernel.bzl", "ddk_headers")
+
+package(
+    default_visibility = [
+        "//visibility:public"],
+)
+
+ddk_headers(
+    name = "qts_headers",
+    hdrs = glob([
+            "qts/*.h"
+        ]
+    )
+)
+
+ddk_headers(
+    name = "st_ts_headers",
+    hdrs = glob([
+            "st/*.h",
+            "st/fts_lib/*.h",
+        ]
+    )
+)
+
+ddk_headers(
+    name = "goodix_ts_headers",
+    hdrs = glob([
+            "goodix_berlin_driver/*.h",
+        ]
+    )
+)
+
+ddk_headers(
+    name = "nt36xxx_headers",
+    hdrs = glob([
+            "nt36xxx/*.h"
+        ]
+    )
+)
+
+ddk_headers(
+    name = "focaltech_headers",
+    hdrs = glob([
+            "focaltech_touch/*.h"
+        ]
+    )
+)
+
+ddk_headers(
+    name = "synaptics_tcm_headers",
+    hdrs = glob([
+            "synaptics_tcm/*.h"
+        ]
+    )
+)
+
+ddk_headers(
+    name = "synaptics_tcm2_headers",
+    hdrs = glob([
+            "synaptics_tcm2/*.h",
+            "synaptics_tcm2/tcm/*.h"
+        ]
+    )
+)
+
+ddk_headers(
+    name = "uapi_headers",
+    hdrs = glob([
+            "include/uapi/linux/synaptics_tcm2/*.h"
+        ]
+    ),
+    includes = ["include/uapi"]
+)
+
+ddk_headers(
+    name = "config_headers",
+    hdrs = glob([
+            "config/*.h"
+        ]
+    ),
+    includes = ["config"]
+)
+
+ddk_headers(
+    name = "glink_interface_ts_headers",
+    hdrs = glob([
+            "glink_interface_ts/*.h"
+        ]
+    ),
+    includes = ["glink_interface_ts"]
+)
+
+ddk_headers(
+    name = "pt_headers",
+    hdrs = glob([
+            "pt/*.h",
+        ]
+    )
+)
+
+ddk_headers(
+    name = "raydium_headers",
+    hdrs = glob([
+            "raydium/*.h",
+            "raydium/chip_raydium/*.h"
+        ]
+    )
+)
+
+ddk_headers(
+    name = "gt9xx_headers",
+    hdrs = glob([
+            "gt9xx/*.h"
+        ]
+    )
+)
+
+ddk_headers(
+    name = "touch_drivers_headers",
+    hdrs = [":st_ts_headers", ":qts_headers", ":goodix_ts_headers", ":nt36xxx_headers", ":focaltech_headers", ":synaptics_tcm_headers", ":synaptics_tcm2_headers", ":pt_headers", ":raydium_headers", ":config_headers", ":glink_interface_ts_headers", ":gt9xx_headers"]
+)
+
+load(":target.bzl", "define_touch_target")
+define_touch_target()

@@ -1,0 +1,2 @@
+load(":define_modules.bzl", "define_minidump_parser")
+define_minidump_parser()

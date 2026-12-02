@@ -1,0 +1,25 @@
+load(":define_offload.bzl", "define_offload")
+load("//build/kernel/kleaf:kernel.bzl", "ddk_module")
+
+define_offload("sun", "consolidate")
+define_offload("sun", "perf")
+
+define_offload("canoe", "consolidate")
+define_offload("canoe", "perf")
+
+define_offload("redacted_a", "consolidate")
+define_offload("redacted_a", "perf")
+define_offload("solvang", "consolidate")
+define_offload("solvang", "perf")
+
+define_offload("vienna", "consolidate")
+define_offload("vienna", "perf")
+
+define_offload("lahaina", "consolidate")
+define_offload("lahaina", "perf")
+
+define_offload("chora", "consolidate")
+define_offload("chora", "perf")
+
+define_offload("malabar", "consolidate")
+define_offload("malabar", "perf")

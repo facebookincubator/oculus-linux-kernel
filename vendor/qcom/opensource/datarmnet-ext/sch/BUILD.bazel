@@ -1,0 +1,22 @@
+load(":define_sch.bzl", "define_sch")
+load("//build/kernel/kleaf:kernel.bzl", "ddk_module")
+
+define_sch("sun", "consolidate")
+define_sch("sun", "perf")
+
+define_sch("canoe", "consolidate")
+define_sch("canoe", "perf")
+
+define_sch("redacted_a", "consolidate")
+define_sch("redacted_a", "perf")
+define_sch("solvang", "consolidate")
+define_sch("solvang", "perf")
+
+define_sch("vienna", "consolidate")
+define_sch("vienna", "perf")
+
+define_sch("chora", "consolidate")
+define_sch("chora", "perf")
+
+define_sch("malabar", "consolidate")
+define_sch("malabar", "perf")

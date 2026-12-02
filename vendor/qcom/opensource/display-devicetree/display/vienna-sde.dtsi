@@ -1,0 +1,83 @@
+// SPDX-License-Identifier: BSD-3-Clause
+/*
+ * Copyright (c) Qualcomm Technologies, Inc. and/or its subsidiaries.
+ */
+
+#include <dt-bindings/interrupt-controller/arm-gic.h>
+#include <dt-bindings/soc/qcom,ipcc.h>
+#include <dt-bindings/clock/qcom,gcc-vienna.h>
+#include <dt-bindings/clock/qcom,rpmh.h>
+#include <dt-bindings/arm/msm/qti-smmu-proxy-dt-ids.h>
+#include <dt-bindings/regulator/qcom,rpmh-regulator-levels.h>
+#include "vienna-sde-common.dtsi"
+
+&soc {
+
+	smmu_sde_unsec: qcom,smmu_sde_unsec_cb {
+		compatible = "qcom,smmu_sde_unsec";
+		iommus = <&apps_smmu 0x600 0x2>;
+//		memory-region = <&smmu_sde_iommu_region_partition>;
+		qcom,iommu-faults = "non-fatal";
+		qcom,iommu-earlymap; /* for cont-splash */
+		dma-coherent;
+
+	};
+
+	smmu_sde_sec: qcom,smmu_sde_sec_cb {
+		compatible = "qcom,smmu_sde_sec";
+		iommus = <&apps_smmu 0x601 0x0>;
+//		memory-region = <&smmu_sde_iommu_region_partition>;
+		qcom,iommu-faults = "non-fatal";
+		qcom,iommu-vmid = <0xa>;
+
+	};
+};
+
+&mdss_mdp {
+
+	qti,smmu-proxy-cb-id = <QTI_SMMU_PROXY_DISPLAY_CB>;
+
+	/*interrconnects  moved to dcp */
+
+	qcom,sde-has-idle-pc;
+
+	qcom,sde-ib-bw-vote = <2500000 0 800000>;
+
+	cx-supply = <&VDD_CX_LEVEL>;
+	mx-supply = <&VDD_MXA_LEVEL>;
+
+	/* Pre mdss_core vregs */
+	qcom,platform-supply-entries {
+		#address-cells = <1>;
+		#size-cells = <0>;
+
+		qcom,platform-supply-entry@0 {
+			reg = <0>;
+			qcom,supply-name = "cx";
+			qcom,supply-min-voltage = <480>;
+			qcom,supply-max-voltage = <480>;
+			qcom,supply-enable-load = <0>;
+			qcom,supply-disable-load = <0>;
+		};
+
+		qcom,platform-supply-entry@1 {
+			reg = <1>;
+			qcom,supply-name = "mx";
+			qcom,supply-min-voltage = <384>;
+			qcom,supply-max-voltage = <384>;
+			qcom,supply-enable-load = <0>;
+			qcom,supply-disable-load = <0>;
+		};
+	};
+};
+
+&mdss_dsi0 {
+	vdda-1p2-supply = <&L26A>;
+};
+
+&mdss_dsi_phy0 {
+	vdda-0p9-supply = <&L25A>;
+	qcom,panel-allow-phy-poweroff;
+	qcom,dsi-pll-ssc-en;
+	qcom,dsi-pll-ssc-mode = "down-spread";
+};

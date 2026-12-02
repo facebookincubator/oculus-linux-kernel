@@ -1,0 +1,21 @@
+diff --git a/Android.bp b/Android.bp
+index be44509..ccac5a9 100644
+--- a/Android.bp
++++ b/Android.bp
+@@ -30,11 +30,16 @@ rust_library {
+         "libcrc32fast",
+         "libflate2",
+     ],
+     apex_available: [
+         "//apex_available:platform",
+         "com.android.virt",
+     ],
+     product_available: true,
+     vendor_available: true,
+     min_sdk_version: "29",
++    arch: {
++        arm: {
++            rustlibs: ["libcrossbeam_utils"],
++        },
++    },
+ }

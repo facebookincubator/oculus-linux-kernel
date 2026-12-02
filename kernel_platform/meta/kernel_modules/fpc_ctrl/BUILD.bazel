@@ -1,0 +1,9 @@
+load(":define_modules.bzl", "define_fpc_ctrl")
+
+package(
+    default_visibility = [
+        "//visibility:public",
+    ],
+)
+
+define_fpc_ctrl()

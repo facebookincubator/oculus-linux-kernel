@@ -1,0 +1,61 @@
+// SPDX-License-Identifier: BSD-3-Clause
+
+/*
+ * Copyright (c) 2025 Qualcomm Innovation Center, Inc. All rights reserved.
+ */
+
+#include <dt-bindings/interconnect/qcom,vienna.h>
+#include <dt-bindings/soc/qcom,ipcc.h>
+
+&soc {
+	bluetooth: bt_qcc6100 {
+		compatible = "qcom,qcc6100";
+		status = "ok";
+	};
+	slim_msm: slim@A5C0000 {
+		status =  "ok";
+		ngd@1 {
+			reg = <1>;
+			#address-cells = <1>;
+			#size-cells = <1>;
+			//slimbus child nodes
+			slimbus: btfmslim-driver {
+					compatible = "slim217,221";
+					reg = <1 0>;
+			};
+		};
+	};
+};
+
+//&qupv3_se5_4uart {
+//	status = "ok";
+//};
+
+&tlmm {
+	bt_spi_irq: bt_spi_irq {
+		mux {
+			pins = "gpio7";
+			function = "gpio";
+		};
+
+		config {
+			pins = "gpio7";
+			drive-strength = <2>;
+			output-low;
+			bias-pull-down;
+		};
+	};
+};
+
+//spi instance
+&spi2_a {
+	status = "ok";
+	spi_cnss {
+		compatible = "qcom,spi-cnss";
+		reg = <0>;
+		spi-max-freq = <32000000>;
+		interrupt-parent = <&tlmm>;
+		qcom,irq-gpio = <&tlmm 7 0>;
+		qcom,rproc = <&adsp_pas>;
+	};
+};

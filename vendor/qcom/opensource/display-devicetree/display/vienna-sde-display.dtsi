@@ -1,0 +1,18 @@
+// SPDX-License-Identifier: BSD-3-Clause
+/*
+ * Copyright (c) Qualcomm Technologies, Inc. and/or its subsidiaries.
+ */
+
+#include "vienna-sde.dtsi"
+#include "vienna-sde-display-common.dtsi"
+
+&mdss_mdp {
+	connectors = <&sde_dsi &smmu_sde_unsec &smmu_sde_sec>;
+};
+
+&soc {
+	disp_rdump_memory: disp_rdump_region {
+		reg = <0x0 0xa9800000 0x0 0x02b00000>;
+		label = "disp_rdump_region";
+	};
+};

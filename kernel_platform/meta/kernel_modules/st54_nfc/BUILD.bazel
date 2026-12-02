@@ -1,0 +1,9 @@
+load(":st54_nfc_common.bzl", "define_st54_nfc_common_headers")
+
+package(
+    default_visibility = [
+        "//visibility:public"
+    ],
+)
+
+define_st54_nfc_common_headers()

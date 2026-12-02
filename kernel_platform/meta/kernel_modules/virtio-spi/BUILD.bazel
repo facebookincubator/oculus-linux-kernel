@@ -1,0 +1,3 @@
+load(":virtio_spi.bzl", "define_virtio_spi")
+
+define_virtio_spi()

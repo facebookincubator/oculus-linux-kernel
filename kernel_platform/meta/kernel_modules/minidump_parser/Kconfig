@@ -1,0 +1,9 @@
+config QCOM_MINIDUMP_PARSER
+	tristate "Meta Qualcomm Minidump Parser"
+	depends on BLOCK
+	help
+	  This driver reads and parses the rawdump partition and exposes it via
+	  sysfs at /sys/fs/minidump/. It will also attempt to populate pstore
+	  with the rawdump data when possible.
+	  This driver is specifically designed for Meta's Qualcomm-based
+	  platforms to parse and expose minidump contents for debugging.

@@ -1,0 +1,1 @@
+../st54_nfc_common.bzl

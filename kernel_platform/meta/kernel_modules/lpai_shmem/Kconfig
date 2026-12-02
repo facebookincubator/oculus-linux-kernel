@@ -1,0 +1,2 @@
+config LPAI_SHMEM
+    tristate "LPAI Shared Memory Module"

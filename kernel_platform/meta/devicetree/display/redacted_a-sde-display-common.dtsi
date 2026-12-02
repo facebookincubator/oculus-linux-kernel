@@ -1,0 +1,26 @@
+#include "qcom-display/vienna-sde-display.dtsi"
+
+&sde_dsi {
+	compatible = "qcom,dsi-display";
+	label = "primary";
+	qcom,dsi-ctrl = <&mdss_dsi0>;
+	qcom,dsi-phy = <&mdss_dsi_phy0>;
+
+	clock-names = "pll_byte_clk0", "pll_dsi_clk0",
+				"mdp_core_clk";
+	pinctrl-names = "panel_active", "panel_suspend";
+	pinctrl-0 = <&sde_dsi_active &sde_te_active>;
+	pinctrl-1 = <&sde_dsi_suspend &sde_te_suspend>;
+
+	qcom,platform-te-gpio = <&tlmm 27 0>;
+	qcom,panel-te-source = <0>;
+	qcom,needs-clk-src-reset;
+	qcom,needs-ctrl-vreg-disable;
+	vddio-supply = <&L15A>;
+	qcom,mdp = <&mdss_mdp>;
+};
+
+&mdss_mdp {
+	  meta,freerun-histogram = <1>;
+	  connectors = <&sde_dsi &smmu_sde_unsec &smmu_sde_sec>;
+};

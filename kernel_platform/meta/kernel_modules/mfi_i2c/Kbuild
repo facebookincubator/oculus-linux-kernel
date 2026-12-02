@@ -1,0 +1,2 @@
+obj-m		:= mfi_i2c.o
+mfi_i2c-y	:= mfi_i2c_driver.o mfi_i2c_dev.o

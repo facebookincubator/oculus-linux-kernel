@@ -1,0 +1,4 @@
+obj-m := st21nfc.o
+st21nfc-y := st21nfc.o
+
+ccflags-y += -I$(src)/../include

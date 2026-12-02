@@ -1,0 +1,22 @@
+load("//build/kernel/kleaf:kernel.bzl", "ddk_headers")
+
+ddk_headers(
+    name = "btfmcodec_headers",
+    hdrs = glob([
+        "btfmcodec/include/*.h"
+    ]),
+    includes = ["btfmcodec/include"]
+)
+
+ddk_headers(
+    name = "spi_cnss_headers",
+    hdrs = glob([
+        "spi/include/*.h"
+    ]),
+    includes = ["spi/include"]
+)
+load(":target.bzl", "define_vienna")
+
+define_vienna("redacted_a")
+define_vienna("solvang")
+define_vienna("vienna")

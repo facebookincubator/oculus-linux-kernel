@@ -1,0 +1,254 @@
+/*
+ * Copyright (c) Qualcomm Technologies, Inc. and/or its subsidiaries.
+ * SPDX-License-Identifier: BSD-3-Clause-Clear
+ */
+
+#include <dt-bindings/clock/qcom,rpmh.h>
+#include <dt-bindings/interrupt-controller/irq.h>
+#include <dt-bindings/gpio/gpio.h>
+
+&soc {
+	qcom,smc-client-driver {
+		compatible = "qcom,smc-client-dev";
+		status = "okay";
+		pinctrl-names = "default";
+		pinctrl-0 = <&smc_sw_ctrl_active &smc_status_irq_active>;
+		/* GPIO input from coprocessor */
+		qcom,smc2ap-status-gpio = <&tlmm 76 0>;
+		/* GPIO output to coprocessor */
+		qcom,ap2smc-status-gpio = <&tlmm 77 0>;
+		/*GPIO for pgood and resetb */
+		qcom,pgood-gpio = <&pmw6100_gpios 14 0>;
+		qcom,resetb-gpio = <&pmw6100_gpios 6 0>;
+		/*LDOs */
+		SWITCH_HV-supply = <&pmw6100_s1>;
+		VDD_12_RFA-supply = <&pmw6100_s11>;
+		VDD_1P25_RFA-supply = <&pmw6100_l27>;
+		VDD_Px_1p2-supply = <&pmw6100_l29>;
+		VDD_1p8_AON-supply = <&pmw6100_l13>;
+		VDD_2G_PA-supply = <&pmw6100_l18>;
+		PMU_IN-supply = <&pmw6100_s7>;
+		/* rf_clk2 */
+		clock-names = "rf_clk2" , "slp_clk2";
+		clocks = <&rpmhcc RPMH_RF_CLK2>, <&rpmhcc RPMH_SLP_CLK2>;
+		nvmem-cells = <&fmd_set>, <&xo_calib_data>;
+		nvmem-cell-names = "fmd_set", "xo_calib_data";
+		wcal-pbs-supply = <&WCAL_PBS>;
+		/* For AOP communication via QMP */
+		qcom,qmp = <&aoss_qmp>;
+	};
+
+	am_shared_mem {
+		compatible = "qcom,am-shared-mem";
+		memory-region = <&displaylpi_mem>;
+		status = "okay";
+	};
+
+	wm_shared_mem {
+		compatible = "qcom,wm-shared-mem";
+		memory-region = <&ml_model_mem>;
+		status = "okay";
+	};
+};
+
+&glink_am {
+	glinkpkt_am_rsb: qcom_glinkpkt_am_rsb {
+		compatible = "qcom,rsb-rpmsg";
+		qcom,glink-channels = "rsb-ctrl";
+		qcom,intents = <0x200 1>;
+	};
+
+	qcom,glinkpkt-utility-am {
+		qcom,glink-channels = "am-utility";
+		qcom,intents = <0x1000 4>;
+	};
+};
+
+&glink_wm {
+	qcom,glinkpkt-utility-wm {
+		qcom,glink-channels = "wm-utility";
+		qcom,intents = <0x1000 2>;
+	};
+
+	qcom,glinkpkt-ml-data-wm {
+		qcom,glink-channels = "ml-data";
+		qcom,intents = <0x1000 1>;
+	};
+};
+
+&qcom_glinkpkt {
+	qcom,glinkpkt-swm-fs-wm {
+		qcom,glinkpkt-edge = "wm";
+		qcom,glinkpkt-ch-name = "swm-fs";
+		qcom,glinkpkt-dev-name = "glink_pkt_swm_fs";
+		qcom,glinkpkt-fragmented-read;
+		qcom,intents = <0x1000 1>;
+	};
+
+	qcom,glinkpkt-ml-data-wm {
+		qcom,glinkpkt-edge = "wm";
+		qcom,glinkpkt-ch-name = "ml-data";
+		qcom,glinkpkt-dev-name = "glink_pkt_wm_ml_data";
+		qcom,glinkpkt-fragmented-read;
+	};
+
+	qcom,glinkpkt-utility-am {
+		qcom,glinkpkt-edge = "am";
+		qcom,glinkpkt-ch-name = "am-utility";
+		qcom,glinkpkt-dev-name = "glink_pkt_utility_am";
+		qcom,glinkpkt-fragmented-read;
+	};
+
+	qcom,glinkpkt-am-disp-util {
+		qcom,glinkpkt-edge = "am";
+		qcom,glinkpkt-ch-name = "disp-util";
+		qcom,glinkpkt-dev-name = "glink_pkt_am_disp_util";
+		qcom,glinkpkt-fragmented-read;
+	};
+
+	qcom,glinkpkt-disp-ctrl-am {
+		qcom,glinkpkt-edge = "am";
+		qcom,glinkpkt-ch-name = "disp-ctrl";
+		qcom,glinkpkt-dev-name = "glink_pkt_am_display_ctrl";
+		qcom,glinkpkt-fragmented-read;
+	};
+
+	qcom,glinkpkt-am-disp-data {
+		qcom,glinkpkt-edge = "am";
+		qcom,glinkpkt-ch-name = "disp-data";
+		qcom,glinkpkt-dev-name = "glink_pkt_am_display_data";
+		qcom,glinkpkt-fragmented-read;
+	};
+
+    qcom,glinkpkt-utility-wm {
+        qcom,glinkpkt-edge = "wm";
+        qcom,glinkpkt-ch-name = "wm-utility";
+        qcom,glinkpkt-dev-name = "glink_pkt_utility_wm";
+        qcom,glinkpkt-fragmented-read;
+    };
+};
+
+&i2c8 {
+	status = "okay";
+	pixart@75 {
+		compatible = "pixart,pat9401";
+		reg = <0x75>;
+		irq-gpios = <&tlmm 102 GPIO_ACTIVE_LOW>;
+		reset-gpios = <&tlmm 99 GPIO_ACTIVE_LOW>;
+		vdd-supply = <&pmw6100_l13>;
+		vld-supply = <&pmw6100_bob1>;
+		pinctrl-names = "default", "suspend", "release";
+		pinctrl-0 = <&pmx_rot_switch_active &pmx_rot_reset_active>;
+		pinctrl-1 = <&pmx_rot_switch_suspend &pmx_rot_reset_suspend>;
+		pinctrl-2 = <&pmx_rot_switch_release &pmx_rot_reset_release>;
+		status = "okay";
+	};
+};
+
+&tlmm {
+	/* SMC switch control (keeper used to hold last level in LP) */
+	smc_sw_ctrl_active: smc_sw_ctrl_active {
+		mux {
+			pins = "gpio75";
+			function = "sw_ctrl";
+		};
+		config {
+			pins = "gpio75";
+			drive-strength = <2>;
+			bias-bus-hold;			/* keeper: holds last state when undriven */
+		};
+	};
+
+	/* co-processor status interrupt (both edges) */
+	smc_status_irq_active: smc_status_irq_active {
+		mux {
+			pins = "gpio76";
+			function = "gpio";
+		};
+		config {
+			pins = "gpio76";
+			drive-strength = <2>;
+			bias-bus-hold;			/* keeper: holds last state when undriven */
+		};
+	};
+
+
+	/* Pin control for the rotary switch interrupt pin - active state */
+	pmx_rot_switch_active: pmx_rot_switch_active {
+		mux {
+			pins = "gpio102";
+			function = "gpio";
+		};
+		config {
+			pins = "gpio102";
+			drive-strength = <2>;
+			bias-pull-up;
+			qcom,apps;
+		};
+	};
+
+	pmx_rot_switch_suspend: pmx_rot_switch_suspend {
+		mux {
+			pins = "gpio102";
+			function = "gpio";
+		};
+		config {
+			pins = "gpio102";
+			drive-strength = <2>;
+			bias-disable;
+			qcom,remote;
+		};
+	};
+
+	pmx_rot_switch_release: pmx_rot_switch_release {
+		mux {
+			pins = "gpio102";
+			function = "gpio";
+		};
+		config {
+			pins = "gpio102";
+			drive-strength = <2>;
+			bias-disable;
+			qcom,remote;
+		};
+	};
+
+	pmx_rot_reset_active: pmx_rot_reset_active {
+		mux {
+			pins = "gpio99";
+			function = "gpio";
+		};
+		config {
+			pins = "gpio99";
+			drive-strength = <8>;
+			bias-pull-up;
+			qcom,apps;
+		};
+	};
+
+	pmx_rot_reset_suspend: pmx_rot_reset_suspend {
+		mux {
+			pins = "gpio99";
+			function = "gpio";
+		};
+		config {
+			pins = "gpio99";
+			drive-strength = <2>;
+			bias-disable;
+			qcom,remote;
+		};
+	};
+
+	pmx_rot_reset_release: pmx_rot_reset_release {
+		mux {
+			pins = "gpio99";
+			function = "gpio";
+		};
+		config {
+			pins = "gpio99";
+			drive-strength = <2>;
+			bias-disable;
+			qcom,remote;
+		};
+	};
+};

@@ -1,0 +1,15 @@
+/*
+ * Copyright (c) Qualcomm Technologies, Inc. and/or its subsidiaries.
+ * SPDX-License-Identifier: BSD-3-Clause
+ */
+#include "vienna-audio-overlay.dtsi"
+
+
+&cdc_pri_mi2s_gpios {
+	status = "disabled";
+};
+
+&vienna_snd {
+        qcom,mi2s-audio-intf = <1>;
+        qcom,pri-mi2s-gpios = <&cdc_pri_mi2s_gpios>;
+};

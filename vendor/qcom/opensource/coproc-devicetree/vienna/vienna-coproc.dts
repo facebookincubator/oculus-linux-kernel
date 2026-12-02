@@ -1,0 +1,16 @@
+/*
+ * Copyright (c) Qualcomm Technologies, Inc. and/or its subsidiaries.
+ * SPDX-License-Identifier: BSD-3-Clause-Clear
+ */
+
+/dts-v1/;
+/plugin/;
+
+#include "vienna-coproc.dtsi"
+
+/ {
+    model = "Qualcomm Technologies, Inc. Vienna SoC";
+    compatible = "qcom,vienna";
+    qcom,msm-id = <669 0x10000>, <670 0x10000>;
+    qcom,board-id = <0x0 0x0>;
+};

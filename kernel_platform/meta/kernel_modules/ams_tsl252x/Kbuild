@@ -1,0 +1,6 @@
+obj-$(CONFIG_SENSORS_TSL2521) += tsl2521.o
+ccflags-y += -Wno-unused-function
+ccflags-y += -D__KERNEL__
+ccflags-y += -DCONFIG_OF
+ccflags-remove-y += -mrecord-mcount
+tsl2521-y += ams_tsl2521.o ams_i2c.o ams_tsl2521_als.o ams_tsl2521_fifo.o ams_tsl2521_flicker.o ams_fft.o

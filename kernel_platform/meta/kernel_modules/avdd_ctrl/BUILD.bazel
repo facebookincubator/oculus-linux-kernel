@@ -1,0 +1,9 @@
+load(":define_modules.bzl", "define_avdd_ctrl")
+
+package(
+    default_visibility = [
+        "//visibility:public",
+    ],
+)
+
+define_avdd_ctrl()

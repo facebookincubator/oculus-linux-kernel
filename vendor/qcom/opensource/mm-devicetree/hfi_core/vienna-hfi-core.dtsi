@@ -1,0 +1,70 @@
+// SPDX-License-Identifier: BSD-3-Clause
+/*
+ * Copyright (c) Qualcomm Technologies, Inc. and/or its subsidiaries.
+ */
+
+#include <dt-bindings/interrupt-controller/arm-gic.h>
+#include <dt-bindings/mailbox/qcom-ipcc-vienna.h>
+#include <dt-bindings/mailbox/qcom-ipcc.h>
+
+&soc {
+	msm_hfi_core: qcom,hfi-core {
+		compatible = "qcom,msm-hfi-core";
+		status = "ok";
+
+		depends-on-supply = <&qcom_smp2p_dcp>;
+
+		/* MBOX properties */
+		mboxes = <&ipcc_mproc IPCC_MPROC_DCP 5>,
+				<&ipcc_mproc IPCC_MPROC_DCP 6>,
+				<&ipcc_mproc IPCC_MPROC_APSS_NS0 5>,
+				<&ipcc_mproc IPCC_MPROC_APSS_NS0 6>;
+		interrupts-extended = <&ipcc_mproc IPCC_MPROC_DCP 5 IRQ_TYPE_EDGE_RISING>,
+				<&ipcc_mproc IPCC_MPROC_DCP 6 IRQ_TYPE_EDGE_RISING>,
+				<&ipcc_mproc IPCC_MPROC_APSS_NS0 5 IRQ_TYPE_EDGE_RISING>,
+				<&ipcc_mproc IPCC_MPROC_APSS_NS0 6 IRQ_TYPE_EDGE_RISING>,
+				<&intc GIC_SPI 270 IRQ_TYPE_EDGE_RISING>,
+				<&dcp_smp2p_in 0 IRQ_TYPE_NONE>,
+				<&dcp_smp2p_in 1 IRQ_TYPE_NONE>,
+				<&dcp_smp2p_in 2 IRQ_TYPE_NONE>,
+				<&dcp_smp2p_in 9 IRQ_TYPE_NONE>,
+				<&dcp_smp2p_in 3 IRQ_TYPE_NONE>;
+		interrupt-names = "dcp_power_notify_irq",
+				"dcp_event_notify_irq",
+				"apss_power_notify_irq",
+				"apss_event_notify_irq",
+				"dcp_wdog_bus_error_irq",
+				"smp2p_fatal_irq",
+				"smp2p_err_service_ready_irq",
+				"smp2p_dcp_clock_ready_irq",
+				"smp2p_dcp_pong_irq",
+				"smp2p_dcp_stop_ack_irq";
+
+		/* smp2p communication from apss to dcp */
+		qcom,smem-states = <&dcp_smp2p_out 0>, <&dcp_smp2p_out 8>, <&dcp_smp2p_out 11>,
+				   <&dcp_smp2p_out 12>;
+		qcom,smem-state-names = "stop", "ping", "wdog", "fatal";
+
+		/* DCP properties */
+		iommus = <&apps_smmu 0x0ba3 0x0>;
+
+		/* page 1 */
+		reg = <0x22b1000 0x1000>;
+		reg-names = "swi_dev0";
+
+		/* firmware map start addr and max size */
+		qcom,device-map-addr-reg = <0x88000000 0x8000000>;
+
+		/* firmware image specific information */
+		qcom,pas-id = <63>;
+		memory-region = <&dcp_mem>;
+		qcom,fw_image_name = "dcp.mbn";
+
+		/* Enable DCP SSR */
+		qcom,enable-ssr;
+
+		qcom,fw-mem-tcm;
+
+	};
+};
+

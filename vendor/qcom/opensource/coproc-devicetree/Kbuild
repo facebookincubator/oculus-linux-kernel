@@ -1,0 +1,13 @@
+ifeq ($(CONFIG_ARCH_VIENNA), y)
+ifeq ($(CONFIG_VIENNA_NO_RSB), y)
+dtbo-y += vienna/vienna-coproc-no-rsb.dtbo
+else
+dtbo-y += vienna/vienna-coproc.dtbo
+endif
+dtbo-y += vienna/vienna-coproc-atp.dtbo
+dtbo-y += vienna/vienna-dcp-uart.dtbo
+endif
+
+always-y        := $(dtb-y) $(dtbo-y)
+subdir-y        := $(dts-dirs)
+clean-files     := *.dtb *.dtbo

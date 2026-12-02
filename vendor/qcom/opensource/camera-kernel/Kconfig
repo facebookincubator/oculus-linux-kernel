@@ -1,0 +1,49 @@
+config SPECTRA_ISP
+	bool "enable camera ISP modele"
+	help
+	  This is enabling camera ISP module.
+	  IFE camera driver file be included.
+	  This will enable camera ISP driver to handle IFE driver.
+	  Core camera driver to handle VFE HW.
+
+config SPECTRA_TFE
+	bool "enable camera tfe modele"
+	help
+	  This is enabling camera tfe module.
+	  tfe module files will be included to enable tfe based driver,
+	  files.
+
+config SPECTRA_OPE
+	bool "enable camera OPE modele"
+	help
+	  This is enabling camera OPE module.
+	  Camera OPE driver file be included.
+	  This will enable camera OPE driver to interact with,
+	  other modules.
+
+config SPECTRA_SENSOR
+	bool "enable camera sensor modele"
+	help
+	  This is enabling camera sensor module.
+	  sensor module files will be included to enable the driver.
+	  eeprom, flash, csiphy all other module will be included
+	  to make the sensor functional.
+
+config META_CAMERA_SENSOR_TEMPERATURE
+	bool "Enable camera sensor die-temperature readout"
+	help
+	  Enable this option to have the cam_sensor driver read the image
+	  sensor die temperature over CCI while streaming, using the
+	  meta,temp-* properties on the sensor's device tree node. The
+	  readings are exposed on the cam-req-mgr platform device as
+	  temperature_reg_data0 and temperature_reg_data1, one per camera,
+	  gated at runtime by temperature_reg_enable, and published as
+	  kernel thermal zones through a provider with compatible
+	  "meta,cam-sensor-thermal" so they can be monitored from
+	  /sys/class/thermal and by the thermal HAL.
+
+	  Note this only reads the sensor. Switching the measurement circuit
+	  on is done by the CamX stream-on/stream-off register settings in
+	  the sensor XML and has to be provisioned there separately; with it
+	  off, this driver detects the condition at stream start and stays
+	  idle instead of polling.

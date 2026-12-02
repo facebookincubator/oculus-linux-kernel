@@ -1,0 +1,19 @@
+// SPDX-License-Identifier: GPL-2.0
+/*
+ * Settings common to the Solvang benchtop boards.
+ *
+ */
+
+/*
+ * The benchtop boards do not populate the volume button, so the
+ * internal pull-up and gets dragged low whenever VBUS is absent. 
+ * gpio-keys then reports a held KEY_VOLUMEUP for as long as USB 
+ * is unplugged, and Android's key repeat ramps the volume to max.
+ *
+ * Disabling the node also drops key_vol_up_default, so GPIO9 is left in its
+ * POR high-Z state rather than being driven as a pulled-up input into a
+ * floating net.
+ */
+&{/soc/gpio_key} {
+	status = "disabled";
+};

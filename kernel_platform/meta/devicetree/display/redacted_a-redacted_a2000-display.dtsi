@@ -1,0 +1,33 @@
+#include "redacted_a-sde-display-common.dtsi"
+#include "dsi-panel-novatek-nt38360-redacted_a-cmd.dtsi"
+
+&dsi_novatek_nt38360_redacted_a_cmd {
+	qcom,panel-supply-entries = <&dsi_panel_pwr_supply>;
+	qcom,platform-reset-gpio = <&pmw6100_gpios 2 0>;
+	qcom,platform-en-gpio = <&pmw6100_gpios 1 0>;
+
+	/delete-property/ qcom,mdss-dsi-t-clk-post;
+	/delete-property/ qcom,mdss-dsi-t-clk-pre;
+	qcom,mdss-dsi-t-clk-post = <0x08>;
+	qcom,mdss-dsi-t-clk-pre = <0x0B>;
+	qcom,dsi-select-clocks = "pll_byte_clk0", "pll_dsi_clk0";
+	qcom,mdss-dsi-display-timings {
+		timing@0 {
+			qcom,mdss-dsi-panel-phy-timings = [00 0C 03 03 10 1D 03
+				03 03 02 02 04 0B 08];
+			qcom,display-topology = <1 0 1>;
+			qcom,default-topology-index = <0>;
+		};
+		timing@1 {
+			qcom,mdss-dsi-panel-phy-timings = [00 0C 03 03 10 1D 03
+				03 03 02 02 04 0B 08];
+			qcom,display-topology = <1 0 1>;
+			qcom,default-topology-index = <0>;
+		};
+	};
+
+};
+
+&sde_dsi {
+	qcom,dsi-default-panel = <&dsi_novatek_nt38360_redacted_a_cmd>;
+};

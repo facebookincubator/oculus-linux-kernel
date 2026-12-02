@@ -1,0 +1,9 @@
+config FPC_CTRL
+	tristate "Solvang fingerprint sensor control driver"
+	default m
+	help
+	  Powers up the fingerprint sensor on Solvang boards:
+	  drives the EC* GPIO and congure the IRQ. 
+          Exposes sysfs attributes under
+	  /sys/devices/platform/soc/soc:fpc_ctrl/ for manufacturing-test
+	  toggling. Bound by DT compatible "meta,fpc_ctrl".

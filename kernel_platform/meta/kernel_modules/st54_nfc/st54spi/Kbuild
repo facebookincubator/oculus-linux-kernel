@@ -1,0 +1,4 @@
+obj-m := st54spi.o
+st54spi-y := st54spi.o
+
+ccflags-y += -I$(src)/../include

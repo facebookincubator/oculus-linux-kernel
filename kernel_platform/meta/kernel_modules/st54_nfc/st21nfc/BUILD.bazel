@@ -1,0 +1,14 @@
+load(":st21nfc.bzl", "define_st21nfc")
+
+package(
+    default_visibility = [
+        "//visibility:public"
+    ],
+)
+
+define_st21nfc()
+
+exports_files([
+    "st21nfc.bzl",
+    "st21nfc.c",
+])
