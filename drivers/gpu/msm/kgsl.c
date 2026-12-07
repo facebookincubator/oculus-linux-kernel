@@ -2670,6 +2670,7 @@ long kgsl_ioctl_drawctxt_create(struct kgsl_device_private *dev_priv,
 	struct kgsl_drawctxt_create *param = data;
 	struct kgsl_context *context = NULL;
 	struct kgsl_device *device = dev_priv->device;
+	struct kgsl_thread_private *thread_priv;
 
 	context = device->ftbl->drawctxt_create(dev_priv, &param->flags);
 	if (IS_ERR(context)) {
@@ -2678,15 +2679,23 @@ long kgsl_ioctl_drawctxt_create(struct kgsl_device_private *dev_priv,
 	}
 	trace_kgsl_context_create(dev_priv->device, context, param->flags);
 
+	/*
+	 * The context must be fully initialized before it is published in
+	 * context_idr, since other threads can look it up by id from then on.
+	 */
+	thread_priv = kgsl_thread_private_open(device);
+	if (IS_ERR(thread_priv)) {
+		kgsl_context_detach(context);
+		result = PTR_ERR(thread_priv);
+		goto done;
+	}
+	context->thread_priv = thread_priv;
+
 	/* Commit the pointer to the context in context_idr */
 	spin_lock(&device->context_lock);
 	idr_replace(&device->context_idr, context, context->id);
 	param->drawctxt_id = context->id;
 	spin_unlock(&device->context_lock);
-
-	context->thread_priv = kgsl_thread_private_open(device);
-	if (IS_ERR(context->thread_priv))
-		result = PTR_ERR(context->thread_priv);
 
 done:
 	return result;
