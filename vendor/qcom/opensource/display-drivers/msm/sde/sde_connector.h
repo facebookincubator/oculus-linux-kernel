@@ -19,6 +19,7 @@
 #include "sde_fence.h"
 #include "dsi_display.h"
 #include "sde_connector_lsr.h"
+#include "sde_connector_telemetry.h"
 
 #define SDE_CONNECTOR_NAME_SIZE	16
 #define SDE_CONNECTOR_DHDR_MEMPOOL_MAX_SIZE	SZ_32
@@ -734,49 +735,6 @@ struct sde_drm_opaque_config {
 };
 
 /**
- * enum sde_telemetry - Constant related to display telemetry
- */
-enum sde_telemetry {
-	SDE_TELEMETRY_DISABLE = 0,
-	SDE_TELEMETRY_ENABLE = 1,
-	SDE_TELEMETRY_VERIFICATION_IDLE = 0,
-	SDE_TELEMETRY_VERIFICATION_ACTIVE = 1,
-	SDE_TELEMETRY_VERIFICATION_TX_ACTIVE = 2,
-	SDE_TELEMETRY_VERIFICATION_DISABLE = 0,
-	SDE_TELEMETRY_VERIFICATION_ENABLE_S1 = 1,
-	SDE_TELEMETRY_VERIFICATION_ENABLE_S2 = 2,
-	SDE_TELEMETRY_VERIFICATION_ENABLED = 3,
-	/* max wait from commit-done for the vsync event before the record is emitted anyway */
-	SDE_TELEMETRY_VERIFICATION_TX_TIMEOUT_MS = 1000
-};
-
-/**
- * struct sde_telemetry_record - one display telemetry record
- * All timestamps are CLOCK_MONOTONIC ns; 0 means that phase did not run.
- * Built and emitted at commit-done.
- */
-struct sde_telemetry_record {
-	s64 request_on_ns;
-	s64 start_ns;
-	s64 start_ns2;
-	s64 verify_start_ns;
-	s64 verify_end_ns;
-	s64 verify_tx_ns;
-	uint32_t cur_fps;
-	uint32_t fps;
-	s64 panel_start_ns;
-	s64 panel_end_ns;
-	s64 enable_send_ns;
-	s64 enable_reply_ns;
-	s64 post_enable_send_ns;
-	s64 post_enable_reply_ns;
-	bool panel_ok;
-	bool activation_ok;
-	bool verify_ok;
-	bool verify_tx_ok;
-};
-
-/**
  * struct sde_connector - local sde connector structure
  * @base: Base drm connector structure
  * @connector_type: Set to one of DRM_MODE_CONNECTOR_ types
@@ -819,13 +777,9 @@ struct sde_telemetry_record {
  * @offload_en: Flag to indicate if offload mode is enabled or not.
  * @skip_panel_power: Flag to indicate if skip panel power is enabled or not.
  * @ssr_in_prog: Flag to indicate if ssr is in progress or not.
- * @telemetry_enabled: Flag - enabling/disabling telemetry
- * @activation_seq: Counter of display telemetry records published on this connector.
- * @start_verification: Telemetry: Allow starting of verification phase after display activation.
+ * @telemetry: display telemetry control state
  * @telemetry_packet: single telemetry record. Start on Power-On/DOZE. Complete at the first VSYNC
  *                      or at error condition and emits it.
- * @verification_tx: 0 idle, 1 active; guards a single emit between the first VSYNC and the timeout.
- * @verification_tx_work: emits telemetry_packet on timeout
   * @bl_scale_dirty: Flag to indicate PP BL scale value(s) is changed
  * @bl_scale: BL scale value for ABA feature
  * @bl_scale_sv: BL scale value for sunlight visibility feature
@@ -925,12 +879,8 @@ struct sde_connector {
 	bool offload_en;
 	bool skip_panel_power;
 	bool ssr_in_prog;
-	atomic_t telemetry_enabled;
-	u32 activation_seq;
-	u32 start_verification;
+	struct sde_telemetry_state telemetry;
 	struct sde_telemetry_record telemetry_packet;
-	atomic_t verification_tx;
-	struct delayed_work verification_tx_work;
 	enum panel_op_mode expected_panel_mode;
 
 	bool bl_scale_dirty;
@@ -1559,39 +1509,6 @@ int sde_connector_register_custom_event(struct sde_kms *kms,
  * Returns: Zero on success
  */
 int sde_connector_pre_kickoff(struct drm_connector *connector);
-
-/**
- * sde_connector_report_on - fill request_on_ns
- * @connector: Pointer to drm connector object
- * @cur_fps: Current frame rate
- * @fps: Requested frame rate
- * @request_on_ns: CLOCK_MONOTONIC ns at which the dsi receive the power-on request
- * @rc: error condition. rc = 0 means success
- *
- * Called on power-on event
- */
-void sde_connector_report_on(struct drm_connector *connector, s64 request_on_ns,
-		 uint32_t cur_fps, uint32_t fps, int rc);
-
-/**
- * sde_connector_report_verification - emit a record if this connector has one pending
- * @connector: Pointer to drm connector object
- * @wait_start_ns: CLOCK_MONOTONIC ns at which the commit-done wait began
- * @wait_end_ns: CLOCK_MONOTONIC ns at which the commit-done wait returned
- * @wait_ok: whether the commit-done wait succeeded
- *
- * No-op unless a power-on was armed on the commit path.
- */
-void sde_connector_report_verification(struct drm_connector *connector, s64 wait_start_ns,
-		s64 wait_end_ns, bool wait_ok);
-
-/**
- * sde_connector_report_tx_done - fill verify_tx(vsync first frame) on the pending record and emit it
- * @connector: Pointer to drm connector object
- *
- * No-op when verification_tx == SDE_VERIFICATION_TX_IDLE
- */
-void sde_connector_report_tx_done(struct drm_connector *connector);
 
 /**
  * sde_connector_prepare_commit - trigger commit time feature programming

@@ -4146,17 +4146,26 @@ roam_rt_stats_fill_cand_info(struct sk_buff *vendor_event, uint8_t idx,
 			kfree_skb(vendor_event);
 			return;
 		}
-		if (nla_put_s32(vendor_event, CANDIDATE_RSSI, cand_ap.rssi)) {
-			hdd_err("%s put fail",
-				"ROAM_EVENTS_CANDIDATE_INFO_RSSI");
-			kfree_skb(vendor_event);
-			return;
-		}
-		if (nla_put_u32(vendor_event, CANDIDATE_FREQ, cand_ap.freq)) {
-			hdd_err("%s put fail",
-				"ROAM_EVENTS_CANDIDATE_INFO_FREQ");
-			kfree_skb(vendor_event);
-			return;
+		/*
+		 * No scan AP for the candidate (e.g. the HO failure report
+		 * from cm_handle_ho_fail()): omit RSSI and freq, not 0.
+		 */
+		if (cand_ap.freq) {
+			/* FW RSSI is a positive magnitude; attribute is dBm */
+			if (nla_put_s32(vendor_event, CANDIDATE_RSSI,
+					-cand_ap.rssi)) {
+				hdd_err("%s put fail",
+					"ROAM_EVENTS_CANDIDATE_INFO_RSSI");
+				kfree_skb(vendor_event);
+				return;
+			}
+			if (nla_put_u32(vendor_event, CANDIDATE_FREQ,
+					cand_ap.freq)) {
+				hdd_err("%s put fail",
+					"ROAM_EVENTS_CANDIDATE_INFO_FREQ");
+				kfree_skb(vendor_event);
+				return;
+			}
 		}
 		if (roam_stats->result[idx].present &&
 		    roam_stats->result[idx].fail_reason) {
@@ -4220,7 +4229,10 @@ wlan_hdd_cfg80211_roam_events_callback(struct roam_stats_event *roam_stats,
 		return;
 	}
 
-	if (roam_stats->scan[idx].present && roam_stats->trigger[idx].present) {
+	if (roam_stats->scan[idx].present &&
+	    (roam_stats->trigger[idx].present ||
+	     (roam_stats->result[idx].present &&
+	      roam_stats->result[idx].fail_reason))) {
 		roam_rt_stats_fill_scan_freq(vendor_event, idx, roam_stats);
 		roam_rt_stats_fill_cand_info(vendor_event, idx, roam_stats);
 	}

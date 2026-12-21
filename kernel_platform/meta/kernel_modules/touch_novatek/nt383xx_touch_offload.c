@@ -68,7 +68,7 @@ static void nvt_glink_channel_state_cb(bool state)
 	if (!state || !ts || atomic_read(&ts->driver_removing))
 		return;
 
-	mutex_lock(&ts->lock);
+	nvt_ts_lock(ts);
 	if (ts->doze_mode) {
 		ts->doze_mode = false;
 		if (ts->input_dev) {
@@ -82,7 +82,7 @@ static void nvt_glink_channel_state_cb(bool state)
 		}
 		NVT_LOG("SSR recovery: cleared stale doze_mode, touch resynced\n");
 	}
-	mutex_unlock(&ts->lock);
+	nvt_ts_unlock(ts);
 }
 
 /*
@@ -395,6 +395,7 @@ static int novatek_ts_touch_exit(struct nvt_ts_data *ts_data)
 	/* Handback always converges to the SOC ON state. */
 	nvt_irq_enable(true);
 	ts_data->bTouchIsAwake = true;
+	nvt_health_event(ts_data, NVT_HEV_MCU_HANDBACK);
 	NVT_LOG("Touch IRQ enabled\n");
 
 #ifdef CONFIG_NVT_NFC_TOUCH_SUPPRESS
@@ -493,6 +494,7 @@ static int novatek_ts_force_exit(struct nvt_ts_data *ts_data)
 	/* Force handback converges to the SOC ON state. */
 	nvt_irq_enable(true);
 	ts_data->bTouchIsAwake = true;
+	nvt_health_event(ts_data, NVT_HEV_MCU_HANDBACK);
 	NVT_LOG("FORCE EXIT: Touch IRQ enabled\n");
 
 #ifdef CONFIG_NVT_NFC_TOUCH_SUPPRESS
@@ -562,11 +564,11 @@ static ssize_t novatek_touch_offload_store(struct device *dev,
 	if (ret < 0)
 		return ret;
 
-	mutex_lock(&ts_data->lock);
+	nvt_ts_lock(ts_data);
 	elapsed_ms = jiffies_to_msecs(jiffies - last_switch_jiffies);
 	if (last_switch_jiffies && elapsed_ms < NVT_OFFLOAD_RATE_LIMIT_MS) {
 		NVT_LOG("Rate limited: %lu ms since last switch\n", elapsed_ms);
-		mutex_unlock(&ts_data->lock);
+		nvt_ts_unlock(ts_data);
 		return -EAGAIN;
 	}
 
@@ -595,18 +597,19 @@ static ssize_t novatek_touch_offload_store(struct device *dev,
 			ts_data->touch_offload = NVT_TOUCH_OFFLOAD_DISABLED;
 		} else {
 			ts_data->touch_offload = NVT_TOUCH_OFFLOAD_ENABLED;
+			nvt_health_event(ts_data, NVT_HEV_MCU_HANDOFF);
 			NVT_LOG("Touch offload enabled successfully\n");
 		}
 		break;
 
 	default:
 		NVT_ERR("Invalid touch offload mode: %d\n", mode);
-		mutex_unlock(&ts_data->lock);
+		nvt_ts_unlock(ts_data);
 		return -EINVAL;
 	}
 
 	last_switch_jiffies = jiffies;
-	mutex_unlock(&ts_data->lock);
+	nvt_ts_unlock(ts_data);
 
 	/*
 	 * Propagate an entry/exit failure to userspace. The MCU handshake can fail
@@ -667,11 +670,11 @@ static ssize_t novatek_touch_force_disable_store(struct device *dev,
 		return -EINVAL;
 	}
 
-	mutex_lock(&ts_data->lock);
+	nvt_ts_lock(ts_data);
 
 	if (ts_data->touch_offload == NVT_TOUCH_OFFLOAD_DISABLED) {
 		NVT_LOG("Touch offload already disabled\n");
-		mutex_unlock(&ts_data->lock);
+		nvt_ts_unlock(ts_data);
 		return count;
 	}
 
@@ -688,7 +691,7 @@ static ssize_t novatek_touch_force_disable_store(struct device *dev,
 		NVT_LOG("Touch offload force disabled successfully\n");
 	}
 
-	mutex_unlock(&ts_data->lock);
+	nvt_ts_unlock(ts_data);
 	return count;
 }
 

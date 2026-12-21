@@ -43,7 +43,7 @@ def _define_module(target, variant):
 
     ddk_module(
         name = "{}_touch_novatek".format(tv),
-        srcs = ["nt383xx.c", "nt383xx_ext_proc.c", "nt383xx_fw_update.c", "nt383xx_mp_ctrlram.c", "meta_touch_ext_fun.c", "meta_touch_analytics.c", "nt383xx_touch_offload.c", "nt383xx_touch_inject.c"],
+        srcs = ["nt383xx.c", "nt383xx_ext_proc.c", "nt383xx_fw_update.c", "nt383xx_mp_ctrlram.c", "meta_touch_ext_fun.c", "meta_touch_analytics.c", "nt383xx_touch_offload.c", "nt383xx_touch_inject.c", "nt383xx_health.c"],
         out = "touch_nt383xx.ko",
         defconfig = "defconfig",
         kconfig = "Kconfig",

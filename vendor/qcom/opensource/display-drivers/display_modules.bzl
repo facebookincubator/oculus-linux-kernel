@@ -110,6 +110,7 @@ module_entry(
             "msm/sde/sde_kms.c",
             "msm/sde/sde_plane.c",
             "msm/sde/sde_connector.c",
+            "msm/sde/sde_connector_telemetry.c",
             "msm/sde/sde_color_processing.c",
             "msm/sde/sde_vbif.c",
             "msm/sde_dbg.c",

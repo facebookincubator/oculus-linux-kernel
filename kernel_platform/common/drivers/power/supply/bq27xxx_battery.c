@@ -159,8 +159,15 @@
 #define BQ27Z561_MAC_CMD_ITSTATUS1 0x0073	//compres
 #define BQ27Z561_MAC_CMD_ITSTATUS2 0x0074	//dod0
 #define BQ27Z561_MAC_CMD_ITSTATUS3 0x0075	//qmax / raw_dod0
-#define BQ27Z561_REG_TIMESTAMP_UPPER 0x36
-#define BQ27Z561_REG_TIMESTAMP_LOWER 0x38
+/*
+ * Timestamp() is a 4-byte system runtime in seconds (TRM sec 16.1.23). TI
+ * names 0x36/37 "TimeStampUpper", but that same section states 0x36 is the
+ * LSB, and the part behaves that way: 0x36 ticks at 1 Hz, 0x38 only every
+ * 65536 s. Read 0x36 first - that read latches the gauge clock into both
+ * register pairs.
+ */
+#define BQ27Z561_REG_TIMESTAMP_LOWER 0x36
+#define BQ27Z561_REG_TIMESTAMP_UPPER 0x38
 
 #define BQ27Z561_MAC_CMD_ROMMODE 0x0F00		//ROMMode
 #define BQ27Z561_MAC_CMD_HDQ 0x7C40		//SwitchToHDQ
@@ -3271,10 +3278,10 @@ static ssize_t bq27xxx_show(struct device *dev,
 				: scnprintf(buf, PAGE_SIZE, "%d\n", (val >> 1) & 0x1);
 		break;
 	case BQ_TIMESTAMP:
-		ts_upper = bq27z561_battery_read_reg(di,
-				BQ27Z561_REG_TIMESTAMP_UPPER);
 		ts_lower = bq27z561_battery_read_reg(di,
 				BQ27Z561_REG_TIMESTAMP_LOWER);
+		ts_upper = bq27z561_battery_read_reg(di,
+				BQ27Z561_REG_TIMESTAMP_UPPER);
 		if (ts_upper < 0)
 			count = ts_upper;
 		else if (ts_lower < 0)

@@ -1357,219 +1357,6 @@ static int _sde_connector_update_hdr_metadata(struct sde_connector *c_conn,
 	return rc;
 }
 
-/*
- * Sends the collected data to the displayhandoffhal_service.
- * The record is broadcast on the connector as a uevent.
- */
-static void _sde_connector_send_telemetry(struct drm_connector *connector)
-{
-	struct sde_connector *c_conn;
-	struct sde_telemetry_record *rec;
-	struct dsi_display *display;
-	char activation_val[160];
-	char verify_val[96];
-	char panel_val[160];
-	char *envp[] = { activation_val, verify_val, panel_val, NULL };
-	u32 seq;
-
-	c_conn = to_sde_connector(connector);
-	if (atomic_read(&c_conn->telemetry_enabled) == SDE_TELEMETRY_DISABLE)
-		return;
-	/* stops the verification timer */
-	atomic_set(&c_conn->verification_tx, SDE_TELEMETRY_VERIFICATION_IDLE);
-	mutex_lock(&c_conn->lock);
-	seq = ++c_conn->activation_seq;
-	rec = &c_conn->telemetry_packet;
-	/* collect display and panel metrics */
-	display = _sde_connector_get_display(c_conn);
-	if (display && display->panel) {
-		rec->panel_start_ns = display->panel->power_on_start_ns;
-		rec->panel_end_ns = display->panel->power_on_end_ns;
-		rec->panel_ok = (display->panel->power_on_rc == 0);
-		rec->enable_send_ns = display->enable_send_ns;
-		rec->enable_reply_ns = display->enable_reply_ns;
-		rec->post_enable_send_ns = display->post_enable_send_ns;
-		rec->post_enable_reply_ns = display->post_enable_reply_ns;
-	}
-	/* prepares the message */
-	scnprintf(activation_val, sizeof(activation_val),
-			"DISPLAY_ACTIVATION=%u,%d,%lld,%lld,%lld,%d,%d,%d",
-			seq, connector->base.id, rec->request_on_ns, rec->start_ns, rec->start_ns2,
-			rec->activation_ok, (int)rec->cur_fps, (int)rec->fps);
-
-	scnprintf(verify_val, sizeof(verify_val), "DISPLAY_ACTIVATION_VERIFY=%lld,%lld,%d,%lld,%d",
-			rec->verify_start_ns, rec->verify_end_ns, rec->verify_ok,
-			rec->verify_tx_ns, rec->verify_tx_ok);
-
-	scnprintf(panel_val, sizeof(panel_val), "DISPLAY_ACTIVATION_PANEL=%lld,%lld,%lld,%lld,%lld,%lld,%d",
-			rec->panel_start_ns, rec->panel_end_ns,
-			rec->enable_send_ns, rec->enable_reply_ns,
-			rec->post_enable_send_ns, rec->post_enable_reply_ns,
-			rec->panel_ok);
-	mutex_unlock(&c_conn->lock);
-	/* sending */
-	kobject_uevent_env(&c_conn->sysfs_dev->kobj, KOBJ_CHANGE, envp);
-
-	SDE_EVT32(connector->base.id, seq, rec->activation_ok, rec->verify_ok);
-	SDE_DEBUG("activation seq %u: conn %d, ok %d, verify_ok %d\n", seq,
-			connector->base.id, rec->activation_ok, rec->verify_ok);
-
-	/* cleanup */
-	mutex_lock(&c_conn->lock);
-	c_conn->start_verification = SDE_TELEMETRY_VERIFICATION_DISABLE;
-	memset(rec, 0, sizeof(struct sde_telemetry_record));
-	mutex_unlock(&c_conn->lock);
-}
-
-/*
- * The timer starts when the display is successfully activated
- * and stops when the first frame is displayed or on error
- */
-static void _sde_start_verification_timer(struct sde_connector *c_conn) {
-	int state = atomic_xchg(&c_conn->verification_tx, SDE_TELEMETRY_VERIFICATION_ACTIVE);
-	if (state == SDE_TELEMETRY_VERIFICATION_IDLE) {
-		mod_delayed_work(system_wq, &c_conn->verification_tx_work,
-			msecs_to_jiffies(SDE_TELEMETRY_VERIFICATION_TX_TIMEOUT_MS));
-	}
-}
-
-static void _sde_connector_arm_activation(struct sde_connector *c_conn)
-{
-	bool activation_done = false;
-	if (atomic_read(&c_conn->telemetry_enabled) == SDE_TELEMETRY_DISABLE)
-		return;
-	c_conn->telemetry_packet.start_ns2 = ktime_get_ns();
-	if (c_conn->lp_mode == SDE_MODE_DPMS_ON && c_conn->telemetry_packet.request_on_ns == 0) {
-		u32 fps = 0;
-		struct dsi_display *display = _sde_connector_get_display(c_conn);
-		if (display && display->panel && display->panel->cur_mode) {
-			fps = display->panel->cur_mode->timing.refresh_rate;
-		}
-        SDE_DEBUG("arm_activation: start_verification=%d; fps = %d\n",
-						c_conn->start_verification, fps);
-
-		mutex_lock(&c_conn->lock);
-		/* Allow handling the SLEEP->WAKE sequence in DOZE mode */
-		if (fps != 1) {
-			c_conn->start_verification =
-				SDE_TELEMETRY_VERIFICATION_ENABLE_S1|SDE_TELEMETRY_VERIFICATION_ENABLE_S2;
-		} else {
-			c_conn->start_verification |= SDE_TELEMETRY_VERIFICATION_ENABLE_S2;
-		}
-		activation_done = (c_conn->start_verification == SDE_TELEMETRY_VERIFICATION_ENABLED);
-		mutex_unlock(&c_conn->lock);
-	} else {
-		mutex_lock(&c_conn->lock);
-		if (c_conn->start_verification & SDE_TELEMETRY_VERIFICATION_ENABLE_S1) {
-			/* check is request_on_ns valid */
-			int64_t latency = c_conn->telemetry_packet.start_ns - c_conn->telemetry_packet.request_on_ns;
-			if (latency > SDE_TELEMETRY_VERIFICATION_TX_TIMEOUT_MS*1000000) {
-				c_conn->telemetry_packet.request_on_ns = 0;
-				c_conn->start_verification = SDE_TELEMETRY_VERIFICATION_DISABLE;
-			}
-		}
-		c_conn->start_verification |= SDE_TELEMETRY_VERIFICATION_ENABLE_S2;
-		activation_done = (c_conn->start_verification == SDE_TELEMETRY_VERIFICATION_ENABLED);
-		mutex_unlock(&c_conn->lock);
-	}
-	if (activation_done) {
-		c_conn->telemetry_packet.activation_ok = true;
-		_sde_start_verification_timer(c_conn);
-	}
-}
-
-/*
-  * Timer callback. Fill verify_tx_xx on error condition.
-  */
- static void _sde_connector_verification_emit(struct work_struct *work)
-{
-	struct sde_connector *c_conn = container_of(to_delayed_work(work),
-			struct sde_connector, verification_tx_work);
-	int state = atomic_xchg(&c_conn->verification_tx, SDE_TELEMETRY_VERIFICATION_IDLE);
-	if (state == SDE_TELEMETRY_VERIFICATION_IDLE)
-		return;
-	/* error condition */
-	/* the frame-transfer event never arrived: the frame did not reach the panel */
-	_sde_connector_send_telemetry(&c_conn->base);
-}
-
-void sde_connector_report_tx_done(struct drm_connector *connector)
-{
-	int state;
-	struct sde_connector *c_conn;
-
-	if (!connector)
-		return;
-	c_conn = to_sde_connector(connector);
-	state = atomic_read(&c_conn->verification_tx);
-	if (state == SDE_TELEMETRY_VERIFICATION_IDLE)
-		return;
-	c_conn->telemetry_packet.verify_tx_ns = ktime_get_ns();
-	if (state == SDE_TELEMETRY_VERIFICATION_ACTIVE)
-		return;
-	c_conn->telemetry_packet.verify_tx_ok = true;
-	_sde_connector_send_telemetry(connector);
-}
-
-void sde_connector_report_on(struct drm_connector *connector, s64 request_on_ns, u32 cur_fps, u32 fps, int rc)
-{
-	struct sde_connector *c_conn;
-	struct sde_telemetry_record *rec;
-
-	if (!connector)
-		return;
-	c_conn = to_sde_connector(connector);
-	if (atomic_read(&c_conn->telemetry_enabled) == SDE_TELEMETRY_DISABLE)
-		return;
-	rec = &c_conn->telemetry_packet;
-	rec->request_on_ns = request_on_ns;
-	rec->cur_fps = cur_fps;
-	rec->fps = fps;
-	if (rc) {
-		/* error condition */
-		_sde_connector_send_telemetry(connector);
-	} else {
-		bool activation_done;
-		mutex_lock(&c_conn->lock);
-		c_conn->start_verification |= SDE_TELEMETRY_VERIFICATION_ENABLE_S1;
-		activation_done = (c_conn->start_verification == SDE_TELEMETRY_VERIFICATION_ENABLED);
-		mutex_unlock(&c_conn->lock);
-		if (activation_done) {
-			rec->activation_ok = true;
-			_sde_start_verification_timer(c_conn);
-		}
-	}
-}
-
-void sde_connector_report_verification(struct drm_connector *connector, s64 wait_start_ns,
-		s64 wait_end_ns, bool wait_ok)
-{
-	struct sde_connector *c_conn;
-	struct sde_telemetry_record *rec;
-	if (!connector)
-		return;
-	c_conn = to_sde_connector(connector);
-	mutex_lock(&c_conn->lock);
-	if (c_conn->start_verification != SDE_TELEMETRY_VERIFICATION_ENABLED) {
-		mutex_unlock(&c_conn->lock);
-		return;
-	}
-	c_conn->start_verification = SDE_TELEMETRY_VERIFICATION_DISABLE;
-	mutex_unlock(&c_conn->lock);
-	rec = &c_conn->telemetry_packet;
-	rec->verify_start_ns = wait_start_ns;
-	rec->verify_end_ns = wait_end_ns;
-	rec->verify_ok = wait_ok;
-	if (wait_ok) {
-		/* starts vsync check */
-		atomic_set(&c_conn->verification_tx, SDE_TELEMETRY_VERIFICATION_TX_ACTIVE);
-	}
-	if (!wait_ok) {
-		/* error condition */
-		_sde_connector_send_telemetry(connector);
-	}
-}
-
 static int _sde_connector_update_dirty_properties(
 				struct drm_connector *connector)
 {
@@ -1608,8 +1395,8 @@ static int _sde_connector_update_dirty_properties(
 			}
 			if (is_lp_dirty) {
 				SDE_DEBUG("update_dirty_properties: start_verification=%d; lp_mode = %d\n",
-						c_conn->start_verification, c_conn->lp_mode);
-				_sde_connector_arm_activation(c_conn);
+						c_conn->telemetry.start_verification, c_conn->lp_mode);
+				sde_connector_telemetry_arm_activation(c_conn);
 			}
 			break;
 		case CONNECTOR_PROP_HDR_METADATA:
@@ -2289,9 +2076,7 @@ void sde_connector_destroy(struct drm_connector *connector)
 
 	c_conn = to_sde_connector(connector);
 
-	atomic_set(&c_conn->telemetry_enabled, SDE_TELEMETRY_DISABLE);
-	atomic_set(&c_conn->verification_tx, SDE_TELEMETRY_VERIFICATION_IDLE);
-	cancel_delayed_work_sync(&c_conn->verification_tx_work);
+	sde_connector_telemetry_deinit(c_conn);
 	if (c_conn->sysfs_dev)
 		device_unregister(c_conn->sysfs_dev);
 
@@ -4988,9 +4773,7 @@ struct drm_connector *sde_connector_init(struct drm_device *dev,
 	c_conn->twm_en = false;
 	c_conn->ssr_in_prog = false;
 	atomic_set(&c_conn->ssr_notify_enabled, 0);
-	atomic_set(&c_conn->telemetry_enabled, SDE_TELEMETRY_ENABLE);
-	atomic_set(&c_conn->verification_tx, SDE_TELEMETRY_VERIFICATION_IDLE);
-	INIT_DELAYED_WORK(&c_conn->verification_tx_work, _sde_connector_verification_emit);
+	sde_connector_telemetry_init(c_conn);
 	c_conn->skip_panel_power = true;
 
 	sde_kms = to_sde_kms(priv->kms);
@@ -5238,11 +5021,9 @@ int sde_connector_event_notify(struct drm_connector *connector, uint32_t type,
 
 			snprintf(ssr_val, sizeof(ssr_val), "SSR_IN_PROGRESS=%u", val);
 			kobject_uevent_env(&c_conn->sysfs_dev->kobj, KOBJ_CHANGE, envp);
-			/*
-			 * sending telemetry metrics in case of an SSR event in the initialization phase
-			 */
+			/* an activation in progress cannot complete across an SSR */
 			if (val == SDE_SSR_START && c_conn->telemetry_packet.activation_ok) {
-				_sde_connector_send_telemetry(connector);
+				sde_connector_telemetry_reset(connector);
 			}
 		}
 		break;

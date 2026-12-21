@@ -542,6 +542,21 @@ static int osif_connect_done(struct net_device *dev, struct cfg80211_bss *bss,
 	osif_copy_connected_info(&conn_rsp_params, rsp, bss);
 	conn_rsp_params.timeout_reason =
 			osif_convert_timeout_reason(rsp->reason);
+#ifdef CONFIG_SOLVANG
+	/*
+	 * Local fix until an equivalent change is available from QC.
+	 *
+	 * cfg80211 sets NL80211_ATTR_TIMED_OUT and NL80211_ATTR_TIMEOUT_REASON
+	 * only when status is negative. Without this, a join/auth/assoc
+	 * timeout reaches userspace as a plain status code with timed_out=0,
+	 * and e.g. an SAE auth timeout gets misreported as a wrong password.
+	 * This matches osif_connect_bss(), which uses cfg80211_connect_timeout()
+	 * for the same reasons.
+	 */
+	if (QDF_IS_STATUS_ERROR(rsp->connect_status) &&
+	    conn_rsp_params.timeout_reason != NL80211_TIMEOUT_UNSPECIFIED)
+		conn_rsp_params.status = -1;
+#endif
 	osif_cm_get_assoc_req_ie_data(&rsp->connect_ies.assoc_req,
 				      &conn_rsp_params.req_ie_len,
 				      &conn_rsp_params.req_ie);

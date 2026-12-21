@@ -8,7 +8,6 @@
 #include <linux/bitops.h>
 #include <linux/jiffies.h>
 #include <linux/panic_notifier.h>
-#include <linux/remoteproc/qcom_rproc.h>
 
 #include "hfi_interface.h"
 #include "hfi_core.h"
@@ -209,112 +208,6 @@ static void hfi_core_panic_notifier_deinit(struct hfi_core_drv_data *drv_data)
 	HFI_CORE_DBG_H("-\n");
 }
 
-/*
- * The DCP shares the display IP block with the ADSP. When the ADSP is torn down
- * the DCP keeps issuing HFI transactions against it and takes a bus error
- * (dcp_wdog_bus_error_irq), which leaves it unable to complete the SSR handshake
- * that follows. Assert the stop bit while the ADSP is still up, exactly as the
- * panic path does, so the DCP stands down before its peer disappears.
- *
- * Runs inline on the ADSP shutdown path, so the ack wait is kept short: the DCP
- * acks in a few ms when it is going to ack at all, and overrunning here delays
- * the restart enough to trip the ADSP watchdog.
- */
-#define HFI_CORE_STOP_ACK_TIMEOUT_MS                                        100
-
-static int hfi_core_adsp_ssr_notifier_cb(struct notifier_block *nb, unsigned long action,
-	void *data)
-{
-	struct hfi_core_drv_data *drv_data;
-	bool has_session = false;
-	int ret;
-
-	HFI_CORE_DBG_H("+\n");
-
-	if (!nb) {
-		HFI_CORE_ERR("invalid notifier block\n");
-		return NOTIFY_DONE;
-	}
-
-	if (action != QCOM_SSR_BEFORE_SHUTDOWN)
-		return NOTIFY_DONE;
-
-	drv_data = container_of(nb, struct hfi_core_drv_data, adsp_ssr_notifier);
-
-	if (IS_ERR_OR_NULL(drv_data->smem_info.smem_state)) {
-		HFI_CORE_ERR("invalid smem state, cannot quiesce dcp\n");
-		return NOTIFY_DONE;
-	}
-
-	/*
-	 * Only meaningful while a client holds a session: without one the DCP
-	 * is not driving the display and will never send a stop ack, and this
-	 * runs inline on the shutdown path where blocking stalls the restart.
-	 */
-	for (int id = HFI_CORE_CLIENT_ID_0; id < HFI_CORE_CLIENT_ID_MAX; id++) {
-		if (drv_data->client_data[id].session) {
-			has_session = true;
-			break;
-		}
-	}
-
-	if (!has_session) {
-		HFI_CORE_DBG_SSR("no active dcp session, skipping quiesce\n");
-		return NOTIFY_DONE;
-	}
-
-	ret = qcom_smem_state_update_bits(drv_data->smem_info.smem_state,
-			    BIT(drv_data->smem_info.stop_bit),
-			    BIT(drv_data->smem_info.stop_bit));
-	if (ret) {
-		HFI_CORE_ERR("failed to set stop bit, ret: %d\n", ret);
-		return NOTIFY_DONE;
-	}
-
-	ret = hfi_core_irq_wait_timeout(drv_data, HFI_IRQ_SIGNAL_STOP_ACK_BIT,
-		HFI_CORE_STOP_ACK_TIMEOUT_MS);
-	if (ret)
-		HFI_CORE_ERR("no stop ack from dcp, ret: %d\n", ret);
-	else
-		HFI_CORE_DBG_SSR("dcp quiesced ahead of adsp shutdown\n");
-
-	HFI_CORE_DBG_H("-\n");
-	return NOTIFY_DONE;
-}
-
-static int hfi_core_adsp_ssr_notifier_init(struct hfi_core_drv_data *drv_data)
-{
-	HFI_CORE_DBG_H("+\n");
-
-	drv_data->adsp_ssr_notifier.notifier_call = hfi_core_adsp_ssr_notifier_cb;
-
-	drv_data->adsp_ssr_handle = qcom_register_ssr_notifier("lpass",
-		&drv_data->adsp_ssr_notifier);
-	if (IS_ERR_OR_NULL(drv_data->adsp_ssr_handle)) {
-		HFI_CORE_ERR("failed to register adsp ssr notifier, ret: %ld\n",
-			PTR_ERR(drv_data->adsp_ssr_handle));
-		drv_data->adsp_ssr_handle = NULL;
-		return -ENODEV;
-	}
-
-	HFI_CORE_DBG_H("adsp ssr notifier registered\n");
-	HFI_CORE_DBG_H("-\n");
-	return 0;
-}
-
-static void hfi_core_adsp_ssr_notifier_deinit(struct hfi_core_drv_data *drv_data)
-{
-	HFI_CORE_DBG_H("+\n");
-
-	if (!IS_ERR_OR_NULL(drv_data->adsp_ssr_handle)) {
-		qcom_unregister_ssr_notifier(drv_data->adsp_ssr_handle,
-			&drv_data->adsp_ssr_notifier);
-		drv_data->adsp_ssr_handle = NULL;
-	}
-
-	HFI_CORE_DBG_H("-\n");
-}
-
 static int hfi_core_ssr_register(struct hfi_core_drv_data *drv_data)
 {
 	int ret = 0;
@@ -424,10 +317,6 @@ int hfi_core_init(struct hfi_core_drv_data *init_drv_data)
 		ret = hfi_core_panic_notifier_init(drv_data);
 		if (ret)
 			HFI_CORE_DBG_INFO("failed to init panic notifier, ret: %d\n", ret);
-
-		ret = hfi_core_adsp_ssr_notifier_init(drv_data);
-		if (ret)
-			HFI_CORE_DBG_INFO("failed to init adsp ssr notifier, ret: %d\n", ret);
 	}
 
 	/* Read SSR enable property from device tree */
@@ -484,9 +373,6 @@ int hfi_core_deinit(struct hfi_core_drv_data *drv_data)
 
 	/* Deinitialize panic notifier callback */
 	hfi_core_panic_notifier_deinit(drv_data);
-
-	/* Deinitialize adsp ssr notifier callback */
-	hfi_core_adsp_ssr_notifier_deinit(drv_data);
 
 	/* Deinitialize smem */
 	hfi_core_smem_deinit(drv_data);

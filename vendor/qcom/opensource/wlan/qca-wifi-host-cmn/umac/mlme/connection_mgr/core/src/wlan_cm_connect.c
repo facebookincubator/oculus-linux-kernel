@@ -36,7 +36,7 @@
 #include <wlan_mlo_mgr_sta.h>
 #include <wlan_mlme_main.h>
 
-static void
+void
 cm_fill_failure_resp_from_cm_id(struct cnx_mgr *cm_ctx,
 				struct wlan_cm_connect_resp *resp,
 				wlan_cm_id cm_id,
@@ -1618,6 +1618,12 @@ static QDF_STATUS cm_get_valid_candidate(struct cnx_mgr *cm_ctx,
 			break;
 		}
 
+		/*
+		 * stored failure response for first candidate only but
+		 * indicate the failure response to osif for all candidates.
+		 */
+		cm_store_n_send_failed_candidate(cm_ctx, cm_req->cm_id);
+
 		cur_node = next_node;
 		next_node = NULL;
 	}
@@ -1724,12 +1730,16 @@ QDF_STATUS cm_try_next_candidate(struct cnx_mgr *cm_ctx,
 		goto connect_err;
 
 	/*
+	 * cached the first failure response if candidate is different from
+	 * previous.
 	 * Do not indicate to OSIF if same candidate is used again as we are not
 	 * done with this candidate. So inform once we move to next candidate.
 	 * This will also avoid flush for the scan entry.
 	 */
-	if (!same_candidate_used)
+	if (!same_candidate_used) {
+		cm_store_first_candidate_rsp(cm_ctx, resp->cm_id, resp);
 		mlme_cm_osif_failed_candidate_ind(cm_ctx->vdev, resp);
+	}
 
 	cm_update_ser_timer_for_new_candidate(cm_ctx, resp->cm_id);
 
@@ -2183,12 +2193,61 @@ cm_update_scan_db_on_connect_success(struct cnx_mgr *cm_ctx,
 			    resp->freq, rssi, resp->cm_id);
 }
 
+#ifdef CONN_MGR_ADV_FEATURE
+/**
+ * cm_osif_connect_complete() - This API will send the response to osif layer
+ * @cm_ctx: connection manager context
+ * @resp: connect resp sent to osif
+ *
+ * This function fetches the first response in case of connect failure and sent
+ * it to the osif layer, otherwise, sent the provided response to osif.
+ *
+ * Return:void
+ */
+static void cm_osif_connect_complete(struct cnx_mgr *cm_ctx,
+				     struct wlan_cm_connect_resp *resp)
+{
+	struct wlan_cm_connect_resp first_failure_resp = {0};
+	QDF_STATUS status = QDF_STATUS_E_FAILURE;
+	struct wlan_cm_connect_resp *connect_rsp = resp;
+
+	/* Currently, driver only notifies the first candidate failure to upper
+	 * layers, to post disconnect rsp to clear kernel connected state, need
+	 * copy send_disconnect flag from last candidate to first candidate.
+	 */
+	if (QDF_IS_STATUS_ERROR(resp->connect_status)) {
+		status = cm_get_first_candidate_rsp(cm_ctx, resp->cm_id,
+						    &first_failure_resp);
+		if (QDF_IS_STATUS_SUCCESS(status)) {
+			connect_rsp = &first_failure_resp;
+			if (resp->send_disconnect) {
+				connect_rsp->send_disconnect = resp->send_disconnect;
+				mlme_debug(CM_PREFIX_FMT "sent disconnect rsp for first candidate",
+					   CM_PREFIX_REF(wlan_vdev_get_id(cm_ctx->vdev),
+							 resp->cm_id));
+			}
+		}
+	}
+
+	mlme_cm_osif_connect_complete(cm_ctx->vdev, connect_rsp);
+
+	if (QDF_IS_STATUS_SUCCESS(status))
+		cm_free_connect_rsp_ies(connect_rsp);
+}
+#else
+static void cm_osif_connect_complete(struct cnx_mgr *cm_ctx,
+				     struct wlan_cm_connect_resp *resp)
+{
+	mlme_cm_osif_connect_complete(cm_ctx->vdev, resp);
+}
+#endif
+
 QDF_STATUS cm_notify_connect_complete(struct cnx_mgr *cm_ctx,
 				      struct wlan_cm_connect_resp *resp)
 {
 	mlme_cm_connect_complete_ind(cm_ctx->vdev, resp);
 	mlo_sta_link_connect_notify(cm_ctx->vdev, resp);
-	mlme_cm_osif_connect_complete(cm_ctx->vdev, resp);
+	cm_osif_connect_complete(cm_ctx, resp);
 	cm_if_mgr_inform_connect_complete(cm_ctx->vdev,
 					  resp->connect_status);
 	cm_inform_blm_connect_complete(cm_ctx->vdev, resp);

@@ -247,9 +247,6 @@ struct hfi_core_drv_data {
 	struct hfi_core_smem_info smem_info;
 	/* panic notifier block */
 	struct notifier_block panic_notifier;
-	/* adsp ssr notifier block */
-	struct notifier_block adsp_ssr_notifier;
-	void *adsp_ssr_handle;
 
 	/* disable ssr handling */
 	atomic_t disable_ssr_handling;

@@ -709,7 +709,7 @@ static int32_t nvt_i2c_rw_test(void)
 	int32_t retry = 0, ret = 0;
 
 	NVT_LOG("++\n");
-//	mutex_lock(&ts->lock);
+//	nvt_ts_lock(ts);
 	nvt_init_io_test();
 
 	/* Check R/W correctness */
@@ -733,7 +733,7 @@ static int32_t nvt_i2c_rw_test(void)
 
 err:
 	nvt_end_io_test();
-//	mutex_unlock(&ts->lock);
+//	nvt_ts_unlock(ts);
 	NVT_LOG("--\n");
 
 	return ret;
@@ -745,7 +745,7 @@ static int32_t nvt_int_pin_test(void)
 	int32_t ret = 0;
 
 	NVT_LOG("++\n");
-//	mutex_lock(&ts->lock);
+//	nvt_ts_lock(ts);
 	nvt_irq_enable(false);
 
 	if (!gpio_is_valid(ts->irq_gpio)) {
@@ -827,7 +827,7 @@ static int32_t nvt_int_pin_test(void)
 
 err:
 	nvt_irq_enable(true);
-//	mutex_unlock(&ts->lock);
+//	nvt_ts_unlock(ts);
 	NVT_LOG("--\n");
 
 	return ret;
@@ -839,7 +839,7 @@ static int32_t nvt_tp_en_pin_test(void)
 	int32_t retry = 20, ret = 0;
 
 	NVT_LOG("++\n");
-//	mutex_lock(&ts->lock);
+//	nvt_ts_lock(ts);
 	nvt_irq_enable(false);
 
 	if (!gpio_is_valid(ts->reset_gpio)) {
@@ -920,7 +920,7 @@ static int32_t nvt_tp_en_pin_test(void)
 err:
 	nvt_irq_enable(true);
 	nvt_end_io_test();
-	//	mutex_unlock(&ts->lock);
+	//	nvt_ts_unlock(ts);
 
 	NVT_LOG("--\n");
 
@@ -1767,7 +1767,7 @@ static int32_t nvt_selftest_open(struct inode *inode, struct file *file)
 
 	NVT_LOG("++\n");
 
-	if (mutex_lock_interruptible(&ts->lock)) {
+	if (nvt_ts_lock_interruptible(ts)) {
 		return -ERESTARTSYS;
 	}
 
@@ -1776,7 +1776,7 @@ static int32_t nvt_selftest_open(struct inode *inode, struct file *file)
 #endif /* #if NVT_TOUCH_ESD_PROTECT */
 
 	if (nvt_get_fw_info()) {
-		mutex_unlock(&ts->lock);
+		nvt_ts_unlock(ts);
 		NVT_ERR("get fw info failed!\n");
 		return -EAGAIN;
 	}
@@ -1797,7 +1797,7 @@ static int32_t nvt_selftest_open(struct inode *inode, struct file *file)
 		snprintf(mpcriteria, sizeof(mpcriteria), "novatek-mp-criteria-%04X", ts->nvt_pid);
 
 		if (nvt_mp_parse_dt(np, mpcriteria)) {
-			mutex_unlock(&ts->lock);
+			nvt_ts_unlock(ts);
 			NVT_ERR("mp parse device tree failed!\n");
 			return -EINVAL;
 		}
@@ -1808,26 +1808,26 @@ static int32_t nvt_selftest_open(struct inode *inode, struct file *file)
 	}
 
 	if (nvt_check_fw_reset_state(RESET_STATE_REK)) {
-		mutex_unlock(&ts->lock);
+		nvt_ts_unlock(ts);
 		NVT_ERR("check fw reset state failed!\n");
 		return -EAGAIN;
 	}
 
 	if (nvt_switch_FreqHopEnDis(FREQ_HOP_DISABLE)) {
-		mutex_unlock(&ts->lock);
+		nvt_ts_unlock(ts);
 		NVT_ERR("switch frequency hopping disable failed!\n");
 		return -EAGAIN;
 	}
 
 	if (nvt_check_fw_reset_state(RESET_STATE_NORMAL_RUN)) {
-		mutex_unlock(&ts->lock);
+		nvt_ts_unlock(ts);
 		NVT_ERR("check fw reset state failed!\n");
 		return -EAGAIN;
 	}
 
 	//---Enter Test Mode---
 	if (nvt_clear_fw_status()) {
-		mutex_unlock(&ts->lock);
+		nvt_ts_unlock(ts);
 		NVT_ERR("clear fw status failed!\n");
 		return -EAGAIN;
 	}
@@ -1835,7 +1835,7 @@ static int32_t nvt_selftest_open(struct inode *inode, struct file *file)
 	nvt_change_mode(MP_MODE_CC);
 
 	if (nvt_check_fw_status()) {
-		mutex_unlock(&ts->lock);
+		nvt_ts_unlock(ts);
 		NVT_ERR("check fw status failed!\n");
 		return -EAGAIN;
 	}
@@ -1904,7 +1904,7 @@ static int32_t nvt_selftest_open(struct inode *inode, struct file *file)
 	//---Reset IC---
 	nvt_bootloader_reset();
 
-	mutex_unlock(&ts->lock);
+	nvt_ts_unlock(ts);
 
 	NVT_LOG("--\n");
 
@@ -1926,7 +1926,7 @@ static int32_t nvt_i2c_test_open(struct inode *inode, struct file *file)
 
 	NVT_LOG("++\n");
 
-	if (mutex_lock_interruptible(&ts->lock)) {
+	if (nvt_ts_lock_interruptible(ts)) {
 		return -ERESTARTSYS;
 	}
 
@@ -1935,7 +1935,7 @@ static int32_t nvt_i2c_test_open(struct inode *inode, struct file *file)
 #endif /* #if NVT_TOUCH_ESD_PROTECT */
 
 	if (nvt_get_fw_info()) {
-		mutex_unlock(&ts->lock);
+		nvt_ts_unlock(ts);
 		NVT_ERR("get fw info failed!\n");
 		return -EAGAIN;
 	}
@@ -1948,7 +1948,7 @@ static int32_t nvt_i2c_test_open(struct inode *inode, struct file *file)
 	//---Reset IC---
 	//nvt_bootloader_reset();
 
-	mutex_unlock(&ts->lock);
+	nvt_ts_unlock(ts);
 
 	NVT_LOG("--\n");
 
@@ -1970,7 +1970,7 @@ static int32_t nvt_int_test_open(struct inode *inode, struct file *file)
 
 	NVT_LOG("++\n");
 
-	if (mutex_lock_interruptible(&ts->lock)) {
+	if (nvt_ts_lock_interruptible(ts)) {
 		return -ERESTARTSYS;
 	}
 
@@ -1979,7 +1979,7 @@ static int32_t nvt_int_test_open(struct inode *inode, struct file *file)
 #endif /* #if NVT_TOUCH_ESD_PROTECT */
 
 	if (nvt_get_fw_info()) {
-		mutex_unlock(&ts->lock);
+		nvt_ts_unlock(ts);
 		NVT_ERR("get fw info failed!\n");
 		return -EAGAIN;
 	}
@@ -1992,7 +1992,7 @@ static int32_t nvt_int_test_open(struct inode *inode, struct file *file)
 	//---Reset IC---
 	//nvt_bootloader_reset();
 
-	mutex_unlock(&ts->lock);
+	nvt_ts_unlock(ts);
 
 	NVT_LOG("--\n");
 
@@ -2014,7 +2014,7 @@ static int32_t nvt_rst_test_open(struct inode *inode, struct file *file)
 
 	NVT_LOG("++\n");
 
-	if (mutex_lock_interruptible(&ts->lock)) {
+	if (nvt_ts_lock_interruptible(ts)) {
 		return -ERESTARTSYS;
 	}
 
@@ -2023,7 +2023,7 @@ static int32_t nvt_rst_test_open(struct inode *inode, struct file *file)
 #endif /* #if NVT_TOUCH_ESD_PROTECT */
 
 	if (nvt_get_fw_info()) {
-		mutex_unlock(&ts->lock);
+		nvt_ts_unlock(ts);
 		NVT_ERR("get fw info failed!\n");
 		return -EAGAIN;
 	}
@@ -2036,7 +2036,7 @@ static int32_t nvt_rst_test_open(struct inode *inode, struct file *file)
 	//---Reset IC---
 	//nvt_bootloader_reset();
 
-	mutex_unlock(&ts->lock);
+	nvt_ts_unlock(ts);
 
 	NVT_LOG("--\n");
 

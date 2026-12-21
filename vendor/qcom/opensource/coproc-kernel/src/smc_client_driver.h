@@ -122,6 +122,7 @@ struct qcom_smc {
 	atomic_t coredump;
 	atomic_t smc_state;
 	atomic_t smc_up_retries;
+	atomic_t irq_masked;
 	uint32_t g_cpr_ol_voltage;
 	struct regulator *SWITCH_HV;
 	struct regulator *VDD_12_RFA;

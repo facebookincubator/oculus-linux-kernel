@@ -16,6 +16,7 @@
 #include <linux/module.h>
 #include <linux/interrupt.h>
 #include <linux/irq.h>
+#include <linux/ktime.h>
 #include <linux/gpio.h>
 #include <linux/proc_fs.h>
 #include <linux/input/mt.h>
@@ -28,6 +29,9 @@
 
 #define CREATE_TRACE_POINTS
 #include "trace_nvt_touch.h"
+
+/* Upper bound for the wake IRQ thread to wait for system resume. */
+#define NVT_PM_RESUME_TIMEOUT_MS 500
 
 /*
  * Palm detection constants.
@@ -162,11 +166,13 @@ void nvt_irq_enable(bool enable)
 		if (!ts->irq_enabled) {
 			ts->irq_enabled = true;
 			enable_irq(ts->client->irq);
+			nvt_health_event(ts, NVT_HEV_IRQ_ON);
 		}
 	} else {
 		if (ts->irq_enabled) {
 			disable_irq(ts->client->irq);
 			ts->irq_enabled = false;
+			nvt_health_event(ts, NVT_HEV_IRQ_OFF);
 		}
 	}
 
@@ -183,6 +189,7 @@ void nvt_irq_disable_locked(void)
 	if (ts->irq_enabled) {
 		ts->irq_enabled = false;
 		disable_irq_nosync(ts->client->irq);
+		nvt_health_event(ts, NVT_HEV_IRQ_OFF);
 	}
 
 	desc = irq_to_desc(ts->client->irq);
@@ -325,6 +332,7 @@ return:
 *******************************************************/
 void nvt_bootloader_reset(void)
 {
+	nvt_health_event(ts, NVT_HEV_RESET);
 	uint8_t buf[8] = {0};
 
 	NVT_LOG("start\n");
@@ -338,6 +346,36 @@ void nvt_bootloader_reset(void)
 	msleep(35);
 
 	NVT_LOG("end\n");
+}
+
+#define NVT_CMD_RECALIBRATE	0x23
+
+/*
+ * Ask the FW to re-baseline in place (host command 0x23 at 0x20050) instead
+ * of resetting the IC. Novatek recommends this for display transitions: a TP
+ * reset racing the transition can re-baseline against the wrong TX setup,
+ * leaving Y-offset or ghost touches.
+ */
+static int32_t nvt_tp_recalibrate(void)
+{
+	uint8_t buf[2];
+	int32_t ret;
+
+	nvt_health_event(ts, NVT_HEV_RECAL);
+
+	ret = nvt_set_page(I2C_FW_Address,
+			   ts->mmap->EVENT_BUF_ADDR | EVENT_MAP_HOST_CMD);
+	if (ret < 0)
+		return ret;
+
+	buf[0] = EVENT_MAP_HOST_CMD;
+	buf[1] = NVT_CMD_RECALIBRATE;
+	ret = CTP_I2C_WRITE(ts->client, I2C_FW_Address, buf, 2);
+	if (ret < 0)
+		return ret;
+
+	NVT_LOG("TP recalibration requested\n");
+	return 0;
 }
 
 /*******************************************************
@@ -1114,11 +1152,11 @@ static void nvt_esd_check_func(struct work_struct *work)
 	//NVT_ERR("esd_check = %d (retry %d)\n", esd_check, esd_retry);	//DEBUG
 
 	if ((timer > NVT_TOUCH_ESD_CHECK_PERIOD) && esd_check) {
-		mutex_lock(&ts->lock);
+		nvt_ts_lock(ts);
 		NVT_ERR("do ESD recovery, timer = %d, retry = %d\n", timer, esd_retry);
 		/* do esd recovery, bootloader reset */
 		nvt_bootloader_reset();
-		mutex_unlock(&ts->lock);
+		nvt_ts_unlock(ts);
 		/* update interrupt timer */
 		irq_timer = jiffies;
 		/* update esd_retry counter */
@@ -1428,6 +1466,19 @@ static bool nvt_handle_extern_event(uint8_t *point_data)
 	func_id = point_data[2];
 	func_type = point_data[3];
 
+	if (func_id != NVT_PALM_FUNC_ID) {
+		ts->health.cnt.ext_other++;
+		ts->health.cnt.ext_other_last_id = func_id;
+		ts->health.cnt.ext_other_last_type = func_type;
+		/* Consumed with all touches released; otherwise invisible. */
+		pr_info_ratelimited("[%s] %s: unhandled extern event func_id=0x%02x func_type=0x%02x\n",
+				    NVT_I2C_NAME, __func__, func_id, func_type);
+	} else if (func_type == NVT_PALM_ON) {
+		ts->health.cnt.ext_palm_on++;
+	} else {
+		ts->health.cnt.ext_palm_off++;
+	}
+
 	if (func_id == NVT_PALM_FUNC_ID) {
 		if (func_type == NVT_PALM_ON && !ts->is_palm) {
 			NVT_INF("Palm detected, sending KEY_SLEEP\n");
@@ -1474,6 +1525,7 @@ static bool nvt_handle_lp_gesture(uint8_t *point_data)
 		switch (input_id) {
 		case GESTURE_CLICK:
 			NVT_LOG("LP wakeup gesture detected, id=%d\n", input_id);
+			ts->health.cnt.lp_wakeup++;
 			input_report_key(ts->input_dev, KEY_WAKEUP, 1);
 			input_sync(ts->input_dev);
 			input_report_key(ts->input_dev, KEY_WAKEUP, 0);
@@ -1569,6 +1621,13 @@ static void nvt_process_touch_events(uint8_t *point_data)
 		if ((input_id == 0) || (input_id > ts->max_touch_num))
 			continue;
 
+		if ((point_data[position] & 0x07) > 0x03 ||
+		    (point_data[position] & 0x07) == 0x00) {
+			ts->health.cnt.slot_other++;
+			ts->health.cnt.slot_other_status_mask |=
+				BIT(point_data[position] & 0x07);
+		}
+
 		if (((point_data[position] & 0x07) == 0x01) || ((point_data[position] & 0x07) == 0x02)) {	//finger down (enter & moving)
 #if NVT_TOUCH_ESD_PROTECT
 			/* update interrupt timer */
@@ -1576,8 +1635,10 @@ static void nvt_process_touch_events(uint8_t *point_data)
 #endif /* #if NVT_TOUCH_ESD_PROTECT */
 			input_x = (uint32_t)(point_data[position + 1] << 4) + (uint32_t) (point_data[position + 3] >> 4);
 			input_y = (uint32_t)(point_data[position + 2] << 4) + (uint32_t) (point_data[position + 3] & 0x0F);
-			if ((input_x > TOUCH_MAX_WIDTH) || (input_y > TOUCH_MAX_HEIGHT))
+			if ((input_x > TOUCH_MAX_WIDTH) || (input_y > TOUCH_MAX_HEIGHT)) {
+				ts->health.cnt.bad_coord++;
 				continue;
+			}
 			input_w = (uint32_t)(point_data[position + 4]);
 			if (input_w == 0)
 				input_w = 1;
@@ -1661,6 +1722,15 @@ static void nvt_process_touch_events(uint8_t *point_data)
 
 	input_sync(ts->input_dev);
 
+	ts->health.cnt.frames++;
+	if (finger_cnt > 0) {
+		ts->health.cnt.finger_frames++;
+		if (ts->health.prev_finger_cnt == 0)
+			ts->health.cnt.downs++;
+	}
+	ts->health.prev_finger_cnt = finger_cnt;
+	WRITE_ONCE(ts->health.last_frame_jiffies, jiffies);
+
 #if defined(CONFIG_NVT_NFC_TOUCH_SUPPRESS) && MT_PROTOCOL_B
 	/* Update persistent finger state for NFC coex synthetic UP injection */
 	memcpy(ts->nfc_finger_active, press_id, sizeof(press_id));
@@ -1679,6 +1749,7 @@ static irqreturn_t nvt_ts_work_func(int irq, void *data)
 {
 	int32_t ret = -1;
 	uint8_t point_data[POINT_DATA_LEN + 1] = {0};
+	ktime_t irq_timestamp;
 
 #if WAKEUP_GESTURE
 	uint8_t input_id = 0;
@@ -1686,15 +1757,42 @@ static irqreturn_t nvt_ts_work_func(int irq, void *data)
 		pm_wakeup_event(&ts->input_dev->dev, 5000);
 #endif
 
+	/*
+	 * A touch can wake the SoC from s2idle. The threaded handler then runs
+	 * as soon as device IRQs are re-enabled, before the I2C adapter resumes,
+	 * and every CTP_I2C_READ retry fails with -EACCES. Wait for this
+	 * driver's system-resume callback, which runs after its parent adapter.
+	 */
+	if (READ_ONCE(ts->dev_pm_suspended) &&
+	    !wait_for_completion_timeout(&ts->dev_pm_resume_completion,
+					 msecs_to_jiffies(NVT_PM_RESUME_TIMEOUT_MS)))
+		NVT_ERR("system resume not done after %d ms\n",
+			NVT_PM_RESUME_TIMEOUT_MS);
+
 	soc_analytics_increment_interrupt();
+	atomic_inc(&ts->health.irq);
+	WRITE_ONCE(ts->health.last_irq_jiffies, jiffies);
+	irq_timestamp = ktime_get();
 	trace_nvt_irq_enter(irq);
-	mutex_lock(&ts->lock);
+	nvt_ts_lock(ts);
+	{
+		/* Frames the controller reports while this thread waits are lost. */
+		u32 wait_us = (u32)min_t(u64,
+			div_u64(ts->health.lk.t0_ns - ktime_to_ns(irq_timestamp),
+				NSEC_PER_USEC), U32_MAX);
+
+		if (wait_us > ts->health.lk.irq_wait_max_us)
+			ts->health.lk.irq_wait_max_us = wait_us;
+		if (wait_us >= READ_ONCE(nvt_lock_long_us))
+			ts->health.lk.irq_long_waits++;
+	}
 
 	/* A locked disable may leave a handler queued behind this mutex. */
 	if (!ts->irq_enabled ||
 	    ts->touch_offload != NVT_TOUCH_OFFLOAD_DISABLED) {
+		ts->health.cnt.drop_not_owned++;
 		trace_nvt_irq_exit(irq);
-		mutex_unlock(&ts->lock);
+		nvt_ts_unlock(ts);
 		return IRQ_HANDLED;
 	}
 
@@ -1703,18 +1801,29 @@ static irqreturn_t nvt_ts_work_func(int irq, void *data)
 	 * If we don't read the data, the touch IC will keep interrupting us.
 	 * We check NFC state after reading and drop the event if NFC is active.
 	 */
+	if (unlikely(ts->event_page_stale)) {
+		/* Reading now would decode the 0x3F0xx registers as fingers. */
+		if (nvt_set_page(I2C_FW_Address, ts->mmap->EVENT_BUF_ADDR) < 0) {
+			ts->health.cnt.i2c_err++;
+			goto XFER_ERROR;
+		}
+		ts->event_page_stale = false;
+	}
+
 	trace_nvt_i2c_read_start(POINT_DATA_LEN + 1);
 	ret = CTP_I2C_READ(ts->client, I2C_FW_Address, point_data, POINT_DATA_LEN + 1);
 	trace_nvt_i2c_read_done(ret);
 	if (ret < 0) {
 		NVT_ERR("CTP_I2C_READ failed.(%d)\n", ret);
+		ts->health.cnt.i2c_err++;
 		goto XFER_ERROR;
 	}
 
 #ifdef CONFIG_NVT_NFC_TOUCH_SUPPRESS
 	if (nvt_nfc_coex_handle(point_data)) {
+		ts->health.cnt.drop_nfc++;
 		trace_nvt_irq_exit(irq);
-		mutex_unlock(&ts->lock);
+		nvt_ts_unlock(ts);
 		return IRQ_HANDLED;
 	}
 #endif /* CONFIG_NVT_NFC_TOUCH_SUPPRESS */
@@ -1728,38 +1837,43 @@ static irqreturn_t nvt_ts_work_func(int irq, void *data)
 	printk("\n");
 #endif
 
-	if (nvt_handle_fw_recovery(point_data))
+	if (nvt_handle_fw_recovery(point_data)) {
+		ts->health.cnt.drop_fw_recovery++;
 		goto XFER_ERROR;
+	}
 
 #if WAKEUP_GESTURE
 	if (!ts->bTouchIsAwake || ts->idle_mode) {
 		input_id = (uint8_t)(point_data[1] >> 3);
 		nvt_ts_wakeup_gesture_report(input_id, point_data);
 		trace_nvt_irq_exit(irq);
-		mutex_unlock(&ts->lock);
+		nvt_ts_unlock(ts);
 		return IRQ_HANDLED;
 	}
 #endif
 
 	if (nvt_handle_lp_gesture(point_data)) {
+		ts->health.cnt.drop_lp++;
 		trace_nvt_irq_exit(irq);
-		mutex_unlock(&ts->lock);
+		nvt_ts_unlock(ts);
 		return IRQ_HANDLED;
 	}
 
 	if (nvt_handle_extern_event(point_data)) {
 		trace_nvt_irq_exit(irq);
-		mutex_unlock(&ts->lock);
+		nvt_ts_unlock(ts);
 		return IRQ_HANDLED;
 	}
 
 	if (nvt_handle_doze_mode()) {
+		ts->health.cnt.drop_doze++;
 		trace_nvt_irq_exit(irq);
-		mutex_unlock(&ts->lock);
+		nvt_ts_unlock(ts);
 		return IRQ_HANDLED;
 	}
 
 	trace_nvt_process_touch_start(0);
+	input_set_timestamp(ts->input_dev, irq_timestamp);
 	nvt_process_touch_events(point_data);
 	trace_nvt_process_touch_done(0);
 
@@ -1769,7 +1883,7 @@ static irqreturn_t nvt_ts_work_func(int irq, void *data)
 XFER_ERROR:
 
 	trace_nvt_irq_exit(irq);
-	mutex_unlock(&ts->lock);
+	nvt_ts_unlock(ts);
 
 	return IRQ_HANDLED;
 }
@@ -2024,6 +2138,9 @@ static int32_t nvt_ts_probe(struct i2c_client *client, const struct i2c_device_i
 	}
 
 	mutex_init(&ts->lock);
+	init_completion(&ts->dev_pm_resume_completion);
+	complete_all(&ts->dev_pm_resume_completion);
+	nvt_health_init(ts);
 	mutex_init(&ts->xbuf_lock);
 
 #if NVT_TOUCH_SUPPORT_HW_RST
@@ -2287,6 +2404,8 @@ support_mcu_only_touch:
 
 	if (ts->support_mcu_only_touch) {
 		nvt_gpio_deconfig(ts);
+	} else {
+		nvt_health_start(ts);
 	}
 	return 0;
 
@@ -2385,6 +2504,9 @@ static int32_t nvt_ts_remove(struct i2c_client *client)
 #endif
 {
 	NVT_LOG("Removing driver...\n");
+
+	atomic_set(&ts->driver_removing, 1);
+	nvt_health_deinit(ts);
 
 	/* Remove touch offload sysfs */
 	nvt_touch_offload_sysfs_deinit(ts);
@@ -2502,6 +2624,7 @@ static void nvt_ts_shutdown(struct i2c_client *client)
 		return;
 	}
 	NVT_LOG("Shutdown driver...\n");
+	nvt_health_deinit(ts);
 
 #if LINUX_VERSION_CODE < KERNEL_VERSION(5, 10, 0)
 #if defined(CONFIG_DRM_PANEL)
@@ -2580,17 +2703,17 @@ static int32_t nvt_ts_suspend(struct device *dev)
 
 	NVT_LOG("start\n");
 
-	mutex_lock(&ts->lock);
+	nvt_ts_lock(ts);
 
 	if (ts->touch_offload != NVT_TOUCH_OFFLOAD_DISABLED) {
 		NVT_LOG("Touch is not owned by SOC, skip suspend\n");
-		mutex_unlock(&ts->lock);
+		nvt_ts_unlock(ts);
 		return 0;
 	}
 
 	if (!ts->bTouchIsAwake) {
 		NVT_LOG("Touch is already suspend\n");
-		mutex_unlock(&ts->lock);
+		nvt_ts_unlock(ts);
 		return 0;
 	}
 
@@ -2606,6 +2729,7 @@ static int32_t nvt_ts_suspend(struct device *dev)
 #endif /* #if NVT_TOUCH_ESD_PROTECT */
 
 	ts->bTouchIsAwake = false;
+	nvt_health_event(ts, NVT_HEV_SUSPEND);
 
 	/* Clear palm state to prevent stale palm-on across suspend/resume */
 	if (ts->is_palm) {
@@ -2633,7 +2757,7 @@ static int32_t nvt_ts_suspend(struct device *dev)
 #endif // !REMAIN_ACTIVE_ON_SLEEP
 #endif // WAKEUP_GESTURE
 
-	mutex_unlock(&ts->lock);
+	nvt_ts_unlock(ts);
 
 	/* release all touches */
 #if MT_PROTOCOL_B
@@ -2661,43 +2785,80 @@ static int32_t nvt_ts_suspend(struct device *dev)
 Description:
 	Novatek touchscreen driver resume function.
 
+	Leaving SOC-owned AOD/1 Hz (doze/idle), or any resume with
+	force_rebaseline set, recalibrates the FW instead of resetting
+	it. The UNBLANK (OFF->ON) path sets force_rebaseline because
+	nvt_ts_suspend() sends nothing to the IC, so its baseline
+	after display OFF is stale. A failed recalibration write falls
+	back to a hardware reset; the existing firmware-ready check
+	can still trigger a bootloader reset.
+
 return:
 	Executive outcomes. 0---succeed.
 *******************************************************/
-static int32_t nvt_ts_resume(struct device *dev)
+static int32_t __nvt_ts_resume(struct device *dev, bool force_rebaseline)
 {
-	mutex_lock(&ts->lock);
+	s32 ret = 0;
+	bool recalibrated = false;
+
+	nvt_ts_lock(ts);
 
 	if (ts->touch_offload != NVT_TOUCH_OFFLOAD_DISABLED) {
 		NVT_LOG("Touch is not owned by SOC, skip resume\n");
-		mutex_unlock(&ts->lock);
+		nvt_ts_unlock(ts);
 		return 0;
 	}
+
+	if (ts->doze_mode || ts->idle_mode)
+		goto resume_lp;
 
 	if (ts->bTouchIsAwake && !ts->idle_mode && ts->irq_enabled) {
 		NVT_LOG("Touch is already resume\n");
-		mutex_unlock(&ts->lock);
+		nvt_ts_unlock(ts);
 		return 0;
 	}
 
+resume_lp:
 	NVT_LOG("start\n");
 
 	nvt_pinctrl_select_active(ts);
+
+	if (force_rebaseline || ts->doze_mode || ts->idle_mode)
+		recalibrated = nvt_tp_recalibrate() == 0;
+
 #if NVT_TOUCH_SUPPORT_HW_RST
-	if (gpio_is_valid(ts->reset_gpio))
+	if (!recalibrated && gpio_is_valid(ts->reset_gpio)) {
+		if (force_rebaseline || ts->doze_mode || ts->idle_mode) {
+			nvt_health_event(ts, NVT_HEV_RESET);
+			gpio_set_value(ts->reset_gpio, 0);
+			usleep_range(2000, 2100);
+			if (gpio_get_value(ts->reset_gpio)) {
+				NVT_ERR("TP_EN GPIO LOW check failed\n");
+				ret = -EIO;
+			}
+		}
+
 		gpio_set_value(ts->reset_gpio, 1);
+		if (!gpio_get_value(ts->reset_gpio)) {
+			NVT_ERR("TP_EN GPIO HIGH check failed\n");
+			ret = -EIO;
+		}
+	}
 #endif
 
 	// need to uncomment the following code for NT36672, NT36772 IC due to no boot-load when RESX/TP_RESX
 	//nvt_bootloader_reset();
-	if (nvt_check_fw_reset_state(RESET_STATE_REK)) {
-		NVT_ERR("FW is not ready! Try to bootloader reset...\n");
+	if (ret || nvt_check_fw_reset_state(RESET_STATE_REK)) {
+		NVT_ERR("Reset failed or FW not ready; try bootloader reset\n");
 		nvt_bootloader_reset();
-		nvt_check_fw_reset_state(RESET_STATE_REK);
+		ret = nvt_check_fw_reset_state(RESET_STATE_REK) ? -EIO : 0;
 	}
 
 #if !WAKEUP_GESTURE
-	nvt_irq_enable(true);
+	if (ret)
+		nvt_irq_disable_locked();
+	else
+		nvt_irq_enable(true);
 #endif
 
 #if NVT_TOUCH_ESD_PROTECT
@@ -2706,16 +2867,33 @@ static int32_t nvt_ts_resume(struct device *dev)
 			msecs_to_jiffies(NVT_TOUCH_ESD_CHECK_PERIOD));
 #endif /* #if NVT_TOUCH_ESD_PROTECT */
 
+	ts->doze_mode = false;
+	ts->idle_mode = false;
+	if (ret) {
+		ts->bTouchIsAwake = false;
+		goto resume_done;
+	}
+
 	ts->bTouchIsAwake = true;
 
+resume_done:
+	nvt_health_event(ts, ret ? NVT_HEV_RESUME_FAIL : NVT_HEV_RESUME_OK);
 	/* Clear palm state on resume */
 	ts->is_palm = false;
 
-	mutex_unlock(&ts->lock);
+	nvt_ts_unlock(ts);
+
+	if (ret)
+		nvt_release_all_touches();
 
 	NVT_LOG("end\n");
 
-	return 0;
+	return ret;
+}
+
+static int32_t nvt_ts_resume(struct device *dev)
+{
+	return __nvt_ts_resume(dev, false);
 }
 
 
@@ -2847,6 +3025,7 @@ static void nvt_panel_notifier_callback(enum panel_event_notifier_tag tag,
 		struct panel_event_notification *notification, void *client_data)
 {
 	struct nvt_ts_data *ts = client_data;
+	bool touch_suspended;
 
 	if (!ts || !notification) {
 		pr_err("Invalid notification or ts data\n");
@@ -2875,22 +3054,10 @@ static void nvt_panel_notifier_callback(enum panel_event_notifier_tag tag,
 			if (notification->notif_data.early_trigger) {
 				NVT_LOG("resume notification pre commit\n");
 			} else {
-				/*
-				 * idle_mode only selects how this driver parses IC
-				 * event packets; nothing is sent to the IC when it is
-				 * entered (see the FPS_CHANGE case), and with
-				 * WAKEUP_GESTURE=0 / REMAIN_ACTIVE_ON_SLEEP=1 the IC is
-				 * never put into gesture or sleep mode in the first
-				 * place. Clearing the flag is therefore the whole of
-				 * the exit; the bootloader reset that used to be here
-				 * cost up to a second of nvt_check_fw_reset_state()
-				 * polling on the DRM commit thread for nothing.
-				 */
-				mutex_lock(&ts->lock);
-				ts->doze_mode = false;
-				ts->idle_mode = false;
-				mutex_unlock(&ts->lock);
-				nvt_ts_resume(&ts->client->dev);
+				/* fps 0: the 1 Hz value from AOD no longer applies. */
+				nvt_health_panel_event(ts, NVT_HEALTH_PANEL_ON, 0);
+				if (__nvt_ts_resume(&ts->client->dev, true) < 0)
+					NVT_ERR("Failed to resume touch after UNBLANK\n");
 			}
 			break;
 
@@ -2900,10 +3067,11 @@ static void nvt_panel_notifier_callback(enum panel_event_notifier_tag tag,
 				 * pointless: nvt_ts_suspend() immediately follows and
 				 * is what puts the IC into its sleep/gesture state.
 				 */
-				mutex_lock(&ts->lock);
+				nvt_ts_lock(ts);
 				ts->doze_mode = false;
 				ts->idle_mode = false;
-				mutex_unlock(&ts->lock);
+				nvt_ts_unlock(ts);
+				nvt_health_panel_event(ts, NVT_HEALTH_PANEL_OFF, -1);
 				nvt_ts_suspend(&ts->client->dev);
 			} else {
 				NVT_LOG("suspend notification post commit\n");
@@ -2911,22 +3079,46 @@ static void nvt_panel_notifier_callback(enum panel_event_notifier_tag tag,
 			break;
 
 		case DRM_PANEL_EVENT_BLANK_LP:
-			NVT_LOG("received lp event\n");
-			mutex_lock(&ts->lock);
-			ts->doze_mode = true;
-			mutex_unlock(&ts->lock);
-			nvt_ts_resume(&ts->client->dev);
+			if (notification->notif_data.early_trigger) {
+				NVT_LOG("LP notification pre commit\n");
+			} else {
+				NVT_LOG("received committed LP event\n");
+				nvt_health_panel_event(ts, NVT_HEALTH_PANEL_LP, -1);
+				nvt_ts_lock(ts);
+				touch_suspended = !ts->irq_enabled;
+				nvt_ts_unlock(ts);
+				if (touch_suspended &&
+				    nvt_ts_resume(&ts->client->dev) < 0)
+					NVT_ERR("Failed to resume touch for AOD\n");
+				nvt_ts_lock(ts);
+				ts->doze_mode = true;
+				nvt_ts_unlock(ts);
+			}
 			break;
 
 		case DRM_PANEL_EVENT_FPS_CHANGE:
 			NVT_LOG("Received fps change old fps:%d new fps:%d\n",
 					notification->notif_data.old_fps,
 					notification->notif_data.new_fps);
-			mutex_lock(&ts->lock);
-			ts->idle_mode = (notification->notif_data.new_fps == 1);
-			mutex_unlock(&ts->lock);
-			NVT_LOG("%s wakeup mode for LP\n",
-					ts->idle_mode ? "Entered easy" : "Exited");
+			if (notification->notif_data.early_trigger)
+				break;
+			nvt_health_event(ts, NVT_HEV_FPS_CHANGE);
+			atomic_set(&ts->health.last_fps_change,
+				   (notification->notif_data.old_fps << 16) |
+				   (notification->notif_data.new_fps & 0xffff));
+			nvt_health_panel_event(ts,
+				notification->notif_data.new_fps == 1 ?
+				NVT_HEALTH_PANEL_LP : NVT_HEALTH_PANEL_ON,
+				notification->notif_data.new_fps);
+			if (notification->notif_data.old_fps == 1 &&
+			    notification->notif_data.new_fps == 60) {
+				if (nvt_ts_resume(&ts->client->dev) < 0)
+					NVT_ERR("Touch resume failed after 1-to-60\n");
+			} else {
+				nvt_ts_lock(ts);
+				ts->idle_mode = (notification->notif_data.new_fps == 1);
+				nvt_ts_unlock(ts);
+			}
 			break;
 		default:
 			NVT_LOG("notification serviced :%d\n",
@@ -2946,6 +3138,25 @@ static struct of_device_id nvt_match_table[] = {
 	{ },
 };
 
+static int nvt_ts_pm_suspend(struct device *dev)
+{
+	reinit_completion(&ts->dev_pm_resume_completion);
+	WRITE_ONCE(ts->dev_pm_suspended, true);
+	return 0;
+}
+
+static int nvt_ts_pm_resume(struct device *dev)
+{
+	WRITE_ONCE(ts->dev_pm_suspended, false);
+	complete_all(&ts->dev_pm_resume_completion);
+	return 0;
+}
+
+static const struct dev_pm_ops nvt_ts_dev_pm_ops = {
+	.suspend = nvt_ts_pm_suspend,
+	.resume = nvt_ts_pm_resume,
+};
+
 static struct i2c_driver nvt_i2c_driver = {
 	.probe		= nvt_ts_probe,
 	.remove		= nvt_ts_remove,
@@ -2955,6 +3166,7 @@ static struct i2c_driver nvt_i2c_driver = {
 		.name	= NVT_I2C_NAME,
 		.owner	= THIS_MODULE,
 		.of_match_table = nvt_match_table,
+		.pm	= &nvt_ts_dev_pm_ops,
 	},
 };
 

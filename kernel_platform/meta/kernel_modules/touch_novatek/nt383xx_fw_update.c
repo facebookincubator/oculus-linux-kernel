@@ -1017,7 +1017,7 @@ int Update_Firmware_From_File(const char *fw_name)
     return ret;
   }
 
-  mutex_lock(&ts->lock);
+  nvt_ts_lock(ts);
 
 #if NVT_TOUCH_ESD_PROTECT
   nvt_esd_check_enable(false);
@@ -1050,7 +1050,7 @@ int Update_Firmware_From_File(const char *fw_name)
       Update_Firmware();
     }
   }
-  mutex_unlock(&ts->lock);
+  nvt_ts_unlock(ts);
 
   update_firmware_release();
 

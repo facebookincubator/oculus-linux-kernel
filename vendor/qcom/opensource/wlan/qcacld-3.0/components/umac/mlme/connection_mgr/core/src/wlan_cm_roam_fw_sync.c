@@ -1119,6 +1119,32 @@ static void cm_ho_fail_diag_event(void)
 static inline void cm_ho_fail_diag_event(void) {}
 #endif
 
+/* Report the HO failure in roam events as a failed candidate. */
+static void cm_report_ho_fail_rt_stats(struct wlan_objmgr_psoc *psoc,
+				       uint8_t vdev_id,
+				       struct qdf_mac_addr *bssid)
+{
+	struct roam_stats_event *ev;
+
+	if (!wlan_cm_get_roam_rt_stats(psoc, ROAM_RT_STATS_ENABLE))
+		return;
+
+	ev = qdf_mem_malloc(sizeof(*ev));
+	if (!ev)
+		return;
+
+	ev->num_tlv = 1;
+	ev->scan[0].present = true;
+	ev->scan[0].num_ap = 1;
+	qdf_copy_macaddr(&ev->scan[0].ap[0].bssid, bssid);
+	ev->result[0].present = true;
+	ev->result[0].fail_reason = ROAM_FAIL_REASON_UNABLE_TO_START_ROAM_HO;
+	qdf_copy_macaddr(&ev->result[0].fail_bssid, bssid);
+	cm_report_roam_rt_stats(psoc, vdev_id, ROAM_RT_STATS_TYPE_ROAM_SCAN_INFO,
+				ev, 0, 0, 0);
+	qdf_mem_free(ev);
+}
+
 static QDF_STATUS cm_handle_ho_fail(struct scheduler_msg *msg)
 {
 	QDF_STATUS status;
@@ -1184,6 +1210,16 @@ static QDF_STATUS cm_handle_ho_fail(struct scheduler_msg *msg)
 	cm_sm_deliver_event(vdev, WLAN_CM_SM_EV_ROAM_HO_FAIL,
 			    sizeof(wlan_cm_id), &cm_id);
 
+	/* FW aborted its roam for a host disconnect: not a roam failure */
+	if (wlan_cm_is_vdev_disconnecting(vdev) ||
+	    wlan_cm_is_vdev_disconnected(vdev)) {
+		mlme_info("vdev %d: HO fail during disconnect, ignored",
+			  ind->vdev_id);
+		if (cm_id != CM_ID_INVALID)
+			cm_remove_cmd(cm_ctx, &cm_id);
+		goto error;
+	}
+
 	qdf_mem_zero(&ap_info, sizeof(struct reject_ap_info));
 	ap_info.bssid = ind->bssid;
 	ap_info.reject_ap_type = DRIVER_AVOID_TYPE;
@@ -1195,6 +1231,8 @@ static QDF_STATUS cm_handle_ho_fail(struct scheduler_msg *msg)
 	wlan_roam_debug_log(ind->vdev_id,
 			    DEBUG_ROAM_SYNCH_FAIL,
 			    DEBUG_INVALID_PEER_ID, NULL, NULL, 0, 0);
+
+	cm_report_ho_fail_rt_stats(psoc, ind->vdev_id, &ind->bssid);
 
 	status = mlo_disconnect(vdev, CM_MLME_DISCONNECT,
 				REASON_FW_TRIGGERED_ROAM_FAILURE, NULL);

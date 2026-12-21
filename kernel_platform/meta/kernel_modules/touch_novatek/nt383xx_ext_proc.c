@@ -294,7 +294,7 @@ return:
 *******************************************************/
 static int32_t nvt_fw_version_open(struct inode *inode, struct file *file)
 {
-	if (mutex_lock_interruptible(&ts->lock)) {
+	if (nvt_ts_lock_interruptible(ts)) {
 		return -ERESTARTSYS;
 	}
 
@@ -305,11 +305,11 @@ static int32_t nvt_fw_version_open(struct inode *inode, struct file *file)
 #endif /* #if NVT_TOUCH_ESD_PROTECT */
 
 	if (nvt_get_fw_info()) {
-		mutex_unlock(&ts->lock);
+		nvt_ts_unlock(ts);
 		return -EAGAIN;
 	}
 
-	mutex_unlock(&ts->lock);
+	nvt_ts_unlock(ts);
 
 	NVT_LOG("--\n");
 
@@ -377,7 +377,7 @@ return:
 *******************************************************/
 static int32_t nvt_baseline_open(struct inode *inode, struct file *file)
 {
-	if (mutex_lock_interruptible(&ts->lock)) {
+	if (nvt_ts_lock_interruptible(ts)) {
 		return -ERESTARTSYS;
 	}
 
@@ -388,19 +388,19 @@ static int32_t nvt_baseline_open(struct inode *inode, struct file *file)
 #endif /* #if NVT_TOUCH_ESD_PROTECT */
 
 	if (nvt_clear_fw_status()) {
-		mutex_unlock(&ts->lock);
+		nvt_ts_unlock(ts);
 		return -EAGAIN;
 	}
 
 	nvt_change_mode(TEST_MODE_2);
 
 	if (nvt_check_fw_status()) {
-		mutex_unlock(&ts->lock);
+		nvt_ts_unlock(ts);
 		return -EAGAIN;
 	}
 
 	if (nvt_get_fw_info()) {
-		mutex_unlock(&ts->lock);
+		nvt_ts_unlock(ts);
 		return -EAGAIN;
 	}
 
@@ -408,7 +408,7 @@ static int32_t nvt_baseline_open(struct inode *inode, struct file *file)
 
 	nvt_change_mode(NORMAL_MODE);
 
-	mutex_unlock(&ts->lock);
+	nvt_ts_unlock(ts);
 
 	NVT_LOG("--\n");
 
@@ -441,7 +441,7 @@ return:
 *******************************************************/
 static int32_t nvt_raw_open(struct inode *inode, struct file *file)
 {
-	if (mutex_lock_interruptible(&ts->lock)) {
+	if (nvt_ts_lock_interruptible(ts)) {
 		return -ERESTARTSYS;
 	}
 
@@ -452,19 +452,19 @@ static int32_t nvt_raw_open(struct inode *inode, struct file *file)
 #endif /* #if NVT_TOUCH_ESD_PROTECT */
 
 	if (nvt_clear_fw_status()) {
-		mutex_unlock(&ts->lock);
+		nvt_ts_unlock(ts);
 		return -EAGAIN;
 	}
 
 	nvt_change_mode(TEST_MODE_2);
 
 	if (nvt_check_fw_status()) {
-		mutex_unlock(&ts->lock);
+		nvt_ts_unlock(ts);
 		return -EAGAIN;
 	}
 
 	if (nvt_get_fw_info()) {
-		mutex_unlock(&ts->lock);
+		nvt_ts_unlock(ts);
 		return -EAGAIN;
 	}
 
@@ -475,7 +475,7 @@ static int32_t nvt_raw_open(struct inode *inode, struct file *file)
 
 	nvt_change_mode(NORMAL_MODE);
 
-	mutex_unlock(&ts->lock);
+	nvt_ts_unlock(ts);
 
 	NVT_LOG("--\n");
 
@@ -508,7 +508,7 @@ return:
 *******************************************************/
 static int32_t nvt_diff_open(struct inode *inode, struct file *file)
 {
-	if (mutex_lock_interruptible(&ts->lock)) {
+	if (nvt_ts_lock_interruptible(ts)) {
 		return -ERESTARTSYS;
 	}
 
@@ -519,19 +519,19 @@ static int32_t nvt_diff_open(struct inode *inode, struct file *file)
 #endif /* #if NVT_TOUCH_ESD_PROTECT */
 
 	if (nvt_clear_fw_status()) {
-		mutex_unlock(&ts->lock);
+		nvt_ts_unlock(ts);
 		return -EAGAIN;
 	}
 
 	nvt_change_mode(TEST_MODE_2);
 
 	if (nvt_check_fw_status()) {
-		mutex_unlock(&ts->lock);
+		nvt_ts_unlock(ts);
 		return -EAGAIN;
 	}
 
 	if (nvt_get_fw_info()) {
-		mutex_unlock(&ts->lock);
+		nvt_ts_unlock(ts);
 		return -EAGAIN;
 	}
 
@@ -542,7 +542,7 @@ static int32_t nvt_diff_open(struct inode *inode, struct file *file)
 
 	nvt_change_mode(NORMAL_MODE);
 
-	mutex_unlock(&ts->lock);
+	nvt_ts_unlock(ts);
 
 	NVT_LOG("--\n");
 
@@ -627,7 +627,7 @@ static ssize_t nvt_enable_write(struct file *file, const char __user *buffer,
 		return -EINVAL;
 	}
 
-	if (mutex_lock_interruptible(&ts->lock)) {
+	if (nvt_ts_lock_interruptible(ts)) {
 		return -ERESTARTSYS;
   }
 
@@ -639,7 +639,7 @@ static ssize_t nvt_enable_write(struct file *file, const char __user *buffer,
 		nvt_deep_sleep();
 	}
 
-	mutex_unlock(&ts->lock);
+	nvt_ts_unlock(ts);
 
 	return count;
 }

@@ -391,6 +391,14 @@ int smc_disable_regulator(struct regulator *reg, int reg_id)
 	return 0;
 }
 
+static void smc_unmask_status_irq(void)
+{
+	if (atomic_cmpxchg(&qcom_smc_dev->irq_masked, 1, 0) == 1) {
+		enable_irq(qcom_smc_dev->status_irq);
+		pr_err("SMC2AP irq unmasked\n");
+	}
+}
+
 /**
  * setup_smc_power_vote - Enable SMC power rails, clocks, and GPIOs in required sequence.
  * Returns 0 on success or negative error code.
@@ -452,6 +460,7 @@ int setup_smc_power_vote(void)
 	// Toggle RESETB GPIO
 	gpio_set_value(qcom_smc_dev->smc_gpios[RESETB], 0);
 	msleep(5);
+	smc_unmask_status_irq();
 	gpio_set_value(qcom_smc_dev->smc_gpios[RESETB], 1);
 	pr_info("%s: RESETB signal set to high\n", __func__);
 
@@ -896,7 +905,7 @@ int smc_power_up(void)
 	int ret = 0;
 
 	pr_debug("Enabling SMC2AP irq");
-	enable_irq(qcom_smc_dev->status_irq);
+	smc_unmask_status_irq();
 
 	pr_debug("Setting SMC2AP_STATUS IRQ#%d wakeup capable\n", qcom_smc_dev->status_irq);
 	ret = irq_set_irq_wake(qcom_smc_dev->status_irq, true);
@@ -937,9 +946,12 @@ int smc_shutdown(void)
 		return ret;
 	}
 
+	cancel_delayed_work_sync(&qcom_smc_dev->smc_up_timeout_dwork);
+
 	// unregister SMC2AP irq handler
 	pr_debug("Disabling SMC2AP irq");
-	disable_irq(qcom_smc_dev->status_irq);
+	if (atomic_cmpxchg(&qcom_smc_dev->irq_masked, 0, 1) == 0)
+		disable_irq(qcom_smc_dev->status_irq);
 
 	// Set PGOOD signal to low
 	pr_info("Setting PGOOD signal to low");
@@ -1041,6 +1053,7 @@ int smc_ssr_powerup(void)
     notify_event_to_group(SMC_STATE_EVENT, QCOM_SMC_BEFORE_POWERUP, NULL);
     /* Allow UART resume time */
     msleep(50);
+    smc_unmask_status_irq();
     gpio_set_value(qcom_smc_dev->smc_gpios[RESETB], 1);
     pr_info("%s: RESETB signal set to high\n", __func__);
     msleep(10);
@@ -1106,6 +1119,7 @@ int reset_smc_subsystem(void)
 	msleep(50); // to allow UART to resume.
 
 	// Set RESETB signal to high
+	smc_unmask_status_irq();
 	gpio_set_value(qcom_smc_dev->smc_gpios[RESETB], 1);
 	pr_info("%s RESETB signal set to high", __func__);
 	return ret;
@@ -2040,6 +2054,7 @@ static int smc_client_driver_probe(struct platform_device *pdev)
 	atomic_set(&qcom_smc_t->recovery, 0);
 	atomic_set(&qcom_smc_t->client_recovery, 0);
 	atomic_set(&qcom_smc_t->smc_up_retries, 0);
+	atomic_set(&qcom_smc_t->irq_masked, 0);
 	qcom_smc_t->is_smc_ssr = false;
 	smc_pdev = pdev;
 

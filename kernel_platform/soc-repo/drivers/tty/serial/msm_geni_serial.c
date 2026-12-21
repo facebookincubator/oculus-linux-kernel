@@ -216,11 +216,6 @@ static bool con_enabled = IS_ENABLED(CONFIG_SERIAL_MSM_GENI_CONSOLE_DEFAULT_ENAB
 #define TX_SG_INSTANCES		5
 #define RX_SG_INSTANCES		6
 
-/*Instances to store the DMA address for timestamp register*/
-#define TS_DMA_INSTANCES_0	0
-#define TS_DMA_INSTANCES_1	1
-#define TS_DMA_MAX_INSTANCES	2
-
 
 #define GENI_SE_DMA_DONE_EN		BIT(0)
 #define GENI_SE_DMA_EOT_EN		BIT(1)
@@ -573,7 +568,7 @@ struct msm_geni_serial_port {
 	struct uart_kpi_capture uart_kpi_tx[UART_KPI_TX_RX_INSTANCES];
 	struct uart_kpi_capture uart_kpi_rx[UART_KPI_TX_RX_INSTANCES];
 	struct uart_split_dma_tre split_dma_tre;
-	dma_addr_t ts_dma[TS_DMA_MAX_INSTANCES];
+	dma_addr_t ts_dma;
 	bool time_stamp;
 	struct one_wire_uart_config one_wire_uart;
 	u32 cpu_affinity_ids[2];
@@ -630,39 +625,58 @@ static void setup_config0_tre(struct uart_port *uport,
 static void msm_geni_uart_gsi_tx_cb(void *ptr);
 static void msm_geni_uart_gsi_rx_cb(void *ptr);
 
+/*
+ * Map the QTIMER register once and reuse the IOVA for every timestamped TX.
+ * Only called from the TX work, which is serialized on tx_wq.
+ */
+static int msm_geni_serial_map_ts_reg(struct msm_geni_serial_port *msm_port)
+{
+	struct uart_port *uport = &msm_port->uport;
+	dma_addr_t iova;
+	int ret;
+
+	if (msm_port->ts_dma)
+		return 0;
+
+	ret = geni_common_reg_dma_addr(uport->dev, &iova, QTIMER_BIN, TIMESTAMP_DATA_SIZE);
+	if (ret) {
+		UART_LOG_DBG(msm_port->ipc_log_misc, uport->dev,
+			     "Failed to get dma addr for timestamp register\n");
+		return ret;
+	}
+
+	msm_port->ts_dma = iova;
+	return 0;
+}
+
 /**
  * setup_timestamp_dma_tre() - Configure DMA TRE for timestamp register
  * @msm_port: Pointer to the serial port.
  * @tre: DMA transmit tre pointer
  * @ieot: IEOT (Interrupt End of Transfer) bit value
  * @chain: Chain bit of the tre configuration
- * @ts_dma: Pointer to store the DMA address for timestamp register
  *
  * This function configures a DMA TRE to read from the timestamp register
  * and store the value for accurate timing measurements during UART transfers.
  * The timestamp data is used for performance analysis and debugging.
+ * The register must already be mapped with msm_geni_serial_map_ts_reg().
  *
  * Return: 0 on success, negative error code on failure.
  */
-int setup_timestamp_dma_tre(struct msm_geni_serial_port *msm_port, struct msm_gpi_tre *tre,
-			    bool ieot, bool chain, dma_addr_t *ts_dma)
+static int setup_timestamp_dma_tre(struct msm_geni_serial_port *msm_port, struct msm_gpi_tre *tre,
+				   bool ieot, bool chain)
 {
-	int ret;
-	struct uart_port *uport = &msm_port->uport;
-	struct msm_geni_serial_port *port = GET_DEV_PORT(uport);
+	struct uart_port *uport;
+	struct msm_geni_serial_port *port;
 
-	if (!msm_port || !tre || !ts_dma)
+	if (!msm_port || !tre || !msm_port->ts_dma)
 		return -EINVAL;
 
-	ret = geni_common_reg_dma_addr(uport->dev, ts_dma, QTIMER_BIN, TIMESTAMP_DATA_SIZE);
-	if (ret) {
-		UART_LOG_DBG(port->ipc_log_misc, uport->dev,
-			     "Failed to get dma addr for timestamp register\n");
-		return ret;
-	}
+	uport = &msm_port->uport;
+	port = GET_DEV_PORT(uport);
 
-	tre->dword[0] = MSM_GPI_DMA_W_BUFFER_TRE_DWORD0(*ts_dma);
-	tre->dword[1] = MSM_GPI_DMA_W_BUFFER_TRE_DWORD1(*ts_dma);
+	tre->dword[0] = MSM_GPI_DMA_W_BUFFER_TRE_DWORD0(msm_port->ts_dma);
+	tre->dword[1] = MSM_GPI_DMA_W_BUFFER_TRE_DWORD1(msm_port->ts_dma);
 	tre->dword[2] = MSM_GPI_DMA_W_BUFFER_TRE_DWORD2(TIMESTAMP_DATA_SIZE);
 	tre->dword[3] = MSM_GPI_DMA_W_BUFFER_TRE_DWORD3(0, 0, ieot, 0, chain);
 
@@ -671,7 +685,7 @@ int setup_timestamp_dma_tre(struct msm_geni_serial_port *msm_port, struct msm_gp
 		     "\t\tTRE_DWORD2: 0x%x | TRE_DWORD3: 0x%x\n",
 		     tre->dword[0], tre->dword[1], tre->dword[2], tre->dword[3]);
 
-	return ret;
+	return 0;
 }
 
 /*
@@ -2486,19 +2500,15 @@ out:
  */
 static void msm_geni_serial_cleanup_timestamp_resources(struct msm_geni_serial_port *port)
 {
-	if (port->time_stamp) {
-		if (port->ts_dma[0]) {
-			dma_unmap_resource(port->wrapper_dev, port->ts_dma[0],
-					   TIMESTAMP_DATA_SIZE, DMA_TO_DEVICE, 0);
-			port->ts_dma[0] = 0;
-		}
-		if (port->ts_dma[1]) {
-			dma_unmap_resource(port->wrapper_dev, port->ts_dma[1],
-					   TIMESTAMP_DATA_SIZE, DMA_TO_DEVICE, 0);
-			port->ts_dma[1] = 0;
-		}
-		port->time_stamp = false;
-	}
+	/*
+	 * The mapping outlives TIOCTSCLR, so do not gate on time_stamp.
+	 * Never unmap DMA_MAPPING_ERROR: the fastmap unmap has no bounds check.
+	 */
+	if (port->ts_dma && !WARN_ON_ONCE(dma_mapping_error(port->wrapper_dev, port->ts_dma)))
+		dma_unmap_resource(port->wrapper_dev, port->ts_dma,
+				   TIMESTAMP_DATA_SIZE, DMA_TO_DEVICE, 0);
+	port->ts_dma = 0;
+	port->time_stamp = false;
 }
 
 /**
@@ -2667,9 +2677,15 @@ static bool setup_timestamp_tre_pair(struct msm_geni_serial_port *msm_port,
 {
 	int ret;
 
+	ret = msm_geni_serial_map_ts_reg(msm_port);
+	if (ret) {
+		dev_err(uport->dev, "Failed to map timestamp register ret: %d\n", ret);
+		msm_geni_deallocate_chan(uport);
+		return false;
+	}
+
 	/* First timestamp TRE */
-	ret = setup_timestamp_dma_tre(msm_port, &msm_port->gsi->tx_t[TX_TRE_INSTANCES_1], 0, 1,
-				      &msm_port->ts_dma[TS_DMA_INSTANCES_0]);
+	ret = setup_timestamp_dma_tre(msm_port, &msm_port->gsi->tx_t[TX_TRE_INSTANCES_1], 0, 1);
 	if (ret) {
 		dev_err(uport->dev, "Failed to set up first timestamp TRE ret: %d\n", ret);
 		msm_geni_deallocate_chan(uport);
@@ -2678,14 +2694,10 @@ static bool setup_timestamp_tre_pair(struct msm_geni_serial_port *msm_port,
 	sg_set_buf(&msm_port->gsi->tx_sg[(*index)++], &msm_port->gsi->tx_t[TX_TRE_INSTANCES_1],
 		   sizeof(msm_port->gsi->tx_t[TX_TRE_INSTANCES_1]));
 
-	/* Second timestamp TRE */
-	ret = setup_timestamp_dma_tre(msm_port, &msm_port->gsi->tx_t[TX_TRE_INSTANCES_2], 1, 0,
-				      &msm_port->ts_dma[TS_DMA_INSTANCES_1]);
+	/* Second timestamp TRE reuses the same QTIMER mapping */
+	ret = setup_timestamp_dma_tre(msm_port, &msm_port->gsi->tx_t[TX_TRE_INSTANCES_2], 1, 0);
 	if (ret) {
 		dev_err(uport->dev, "Failed to set up second timestamp TRE ret: %d\n", ret);
-		dma_unmap_resource(msm_port->wrapper_dev, msm_port->ts_dma[TS_DMA_INSTANCES_0],
-				   TIMESTAMP_DATA_SIZE, DMA_TO_DEVICE, 0);
-		msm_port->ts_dma[TS_DMA_INSTANCES_0] = 0;
 		msm_geni_deallocate_chan(uport);
 		return false;
 	}
@@ -2939,11 +2951,14 @@ static int msm_geni_uart_gsi_xfer_rx(struct uart_port *uport)
 		   sizeof(msm_port->gsi->rx_go_t));
 
 	for (i = 0; i < NUM_RX_BUF; i++) {
-		msm_port->rx_gsi_buf[i] =
+		/* RX restarts on every runtime resume; keep buffers until close */
+		if (!msm_port->rx_gsi_buf[i])
+			msm_port->rx_gsi_buf[i] =
 				geni_se_common_iommu_alloc_buf(rx_dev,
 							       &msm_port->dma_addr[i],
 							       DMA_RX_BUF_SIZE);
 		if (IS_ERR_OR_NULL(msm_port->rx_gsi_buf[i])) {
+			msm_port->rx_gsi_buf[i] = NULL;
 			for (k = i; k > 0; k--) {
 				geni_se_common_iommu_free_buf(rx_dev, &msm_port->dma_addr[k - 1],
 						msm_port->rx_gsi_buf[k - 1], DMA_RX_BUF_SIZE);
@@ -6519,8 +6534,9 @@ static void msm_geni_serial_remove(struct platform_device *pdev)
 			destroy_workqueue(port->rx_wq);
 			port->rx_wq = NULL;
 		}
-		msm_geni_serial_cleanup_timestamp_resources(port);
+		/* No queued TRE may reference ts_dma when it is unmapped */
 		msm_geni_deallocate_chan(&port->uport);
+		msm_geni_serial_cleanup_timestamp_resources(port);
 	}
 	if (port->rx_dma) {
 		geni_se_common_iommu_free_buf(port->wrapper_dev, &port->rx_dma,

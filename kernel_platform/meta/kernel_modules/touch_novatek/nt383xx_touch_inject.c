@@ -82,7 +82,7 @@ static ssize_t novatek_touch_inject_store(struct device *dev,
 		return -EBUSY;
 	}
 
-	mutex_lock(&ts_data->lock);
+	nvt_ts_lock(ts_data);
 
 	/* Parse one or more "finger_id type x y pressure" lines */
 	while (p < buf + count) {
@@ -155,7 +155,7 @@ static ssize_t novatek_touch_inject_store(struct device *dev,
 		NVT_LOG("Injected %d touch event(s)\n", parsed);
 	}
 
-	mutex_unlock(&ts_data->lock);
+	nvt_ts_unlock(ts_data);
 
 	return count;
 }

@@ -324,6 +324,8 @@ static void hfi_enc_hfi_prop_handler(u32 obj_id, u32 cmd_id,
 		if (sde_encoder_is_wb_display(&sde_enc->base) &&
 			!sde_encoder_in_clone_mode(&sde_enc->base))
 			break;
+		drm_enc = &sde_enc->base;
+		sde_connector_report_scan_start(sde_encoder_get_connector(drm_enc->dev, drm_enc));
 		event = SDE_ENCODER_FRAME_EVENT_SIGNAL_RETIRE_FENCE |
 			SDE_ENCODER_FRAME_EVENT_DONE;
 		if (!hfi_enc->hw_events_state[MSM_ENC_TX_COMPLETE].state)
